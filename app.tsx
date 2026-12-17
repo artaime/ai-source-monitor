@@ -1,8 +1,10 @@
 import type { Ticket, Operation } from "./management.ts";
+import { Notifications } from "./NotificationsPanel.tsx";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Radar,
+  Bell,
   Star,
   Inbox,
   Rss,
@@ -229,6 +231,7 @@ function App() {
             ["情报中心", Inbox],
             ["收藏夹", Star],
             ["消息源", Rss],
+            ["简报与通知", Bell],
           ] as const
         ).map(([p, I]) => (
           <button
@@ -238,13 +241,15 @@ function App() {
           >
             <I />
             {p}
-            <small>
-              {p === "消息源"
-                ? sources.length
-                : p === "收藏夹"
-                  ? articles.filter((a) => a.star).length
-                  : articles.filter((a) => !a.seen).length}
-            </small>
+            {p !== "简报与通知" && (
+              <small>
+                {p === "消息源"
+                  ? sources.length
+                  : p === "收藏夹"
+                    ? articles.filter((a) => a.star).length
+                    : articles.filter((a) => !a.seen).length}
+              </small>
+            )}
           </button>
         ))}
         <label>
@@ -285,6 +290,7 @@ function App() {
             添加来源
           </button>
         </header>
+        {page === "简报与通知" ? <Notifications post={post} /> : (
         <section>
           <div className="heading">
             <h1>{title}</h1>
@@ -648,6 +654,7 @@ function App() {
             </div>
           )}
         </section>
+        )}
       </main>
       {panel && (
         <Assist

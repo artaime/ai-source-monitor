@@ -164,6 +164,51 @@ section {
   margin: 34px auto;
   width: min(90%, 860px);
 }
+.noticeCard {
+  padding: 22px;
+  margin-top: 18px;
+  background: white;
+  border: 1px solid #dce7eb;
+  border-radius: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.noticeCard form {
+  padding: 0;
+  max-height: none;
+  width: 100%;
+}
+.noticeCard label {
+  margin: 16px 0;
+  gap: 12px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.noticeCard input[name="url"] {
+  flex: 1;
+  min-width: 0;
+}
+.noticeCard summary {
+  cursor: pointer;
+}
+.noticeCard details,
+.noticeRow {
+  border-top: 1px solid #e5ecf1;
+  padding: 14px 0;
+  margin-top: 10px;
+}
+.noticeRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 14px;
+}
+.bulletins b,
+.bulletins a,
+.noticeRow button {
+  color: #087970;
+}
 h1 {
   font-size: 27px;
   margin: 0 0 16px;
@@ -317,7 +362,7 @@ form .primary {
     width: auto;
     padding: 7px;
   }
-  aside:not(.agent) > :nth-child(n + 5) {
+  aside:not(.agent) > :nth-child(n + 6) {
     display: none;
   }
   header {

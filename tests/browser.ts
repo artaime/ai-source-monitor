@@ -19,6 +19,21 @@ try {
     await page.goto("http://127.0.0.1:4618");
     const click = (name: string) =>
       page.getByRole("button", { name }).first().click();
+    await click("简报与通知");
+    await click("通知设置");
+    await page.getByLabel("生成时间").fill("09:15");
+    await click("保存通知设置");
+    await page.getByText("通知设置已保存").waitFor();
+    await page.reload();
+    await click("简报与通知");
+    await click("通知设置");
+    assert.equal(await page.getByLabel("生成时间").inputValue(), "09:15");
+    await page.getByLabel("接收地址").fill("https://127.0.0.1/test");
+    await click("保存通知设置");
+    await page.getByText(/请使用有效的公网/).waitFor();
+    await click("投递记录");
+    await page.getByText("暂无投递记录").waitFor();
+    await click("情报中心");
     await click("Pi Releases");
     await click("预览来源");
     await click("确认订阅");

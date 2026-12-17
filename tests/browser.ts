@@ -39,9 +39,15 @@ try {
     if (process.env.RADAR_TEST_AI === "1") {
       page.once("dialog", (dialog) => dialog.accept());
       await click("AI 分析");
-      await page.locator("article .insight").first().waitFor({timeout:75000});
+      await page
+        .locator("article .insight")
+        .first()
+        .waitFor({ timeout: 75000 });
       await page.locator("article:has(.insight) .headline").first().click();
-      await page.getByText(/原文摘录/).first().waitFor();
+      await page
+        .getByText(/原文摘录/)
+        .first()
+        .waitFor();
       await page.reload();
       await page.locator("article .insight").first().waitFor();
       console.log("AI classification, evidence and persistence OK");
@@ -81,12 +87,56 @@ try {
     await page.getByLabel("按分组筛选").selectOption("开发工具");
     assert.equal(await page.locator("article").count(), 1);
     assert.match(await page.locator("article").innerText(), /静态列表/);
+    await click("移除订阅");
+    await click("取消");
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden" });
+    await click("移除订阅");
+    await click("确认操作");
+    await page.getByRole("button", { name: "恢复订阅" }).waitFor();
+    await click("恢复订阅");
+    await click("确认操作");
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden" });
+    await page.getByLabel("按分组筛选").selectOption("开发工具");
+    await click("彻底删除");
+    const confirm = page.getByRole("button", { name: "确认彻底删除" });
+    assert.ok(await confirm.isDisabled());
+    await page.getByLabel("确认文字").fill("彻底删除");
+    await confirm.click();
+    await page.locator('[role="dialog"]').waitFor({ state: "hidden" });
+    assert.equal(await page.locator("article").count(), 1);
+    assert.match(await page.locator("article").innerText(), /github.com/);
+    console.log("remove, restore, purge OK");
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(
       await page.evaluate(() => document.documentElement.scrollWidth <= 390),
     );
     await click("助手");
     await page.getByText("雷达助手").waitFor();
+    if (process.env.RADAR_TEST_AGENT === "1") {
+      const panel = page.locator(".agent");
+      await panel
+        .locator("textarea")
+        .fill(
+          "请查询订阅，为唯一的 Pi 来源申请移除订阅，保留历史。请调用 propose_change 一次，不要执行。",
+        );
+      await click("发送");
+      await panel
+        .getByRole("button", { name: /移除订阅.*待确认/ })
+        .waitFor({ timeout: 90000 });
+      await page.reload();
+      await click("助手");
+      await panel.getByRole("button", { name: /移除订阅.*待确认/ }).click();
+      await click("取消");
+      await panel.getByText(/已拒绝/).waitFor();
+      await click("新建会话");
+      assert.equal(await panel.getByText(/已拒绝/).count(), 0);
+      await page.getByLabel("历史会话").selectOption({ index: 1 });
+      await panel.getByText(/已拒绝/).waitFor();
+      await panel.getByRole("button", { name: "关闭" }).click();
+      await click("消息源");
+      assert.equal(await page.locator("article").count(), 1);
+      console.log("agent session, approval and rejection OK");
+    }
     console.log("browser OK");
   } finally {
     await browser.close();

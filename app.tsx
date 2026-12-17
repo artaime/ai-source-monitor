@@ -1,3 +1,4 @@
+import type { Ticket, Operation } from "./management.ts";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -53,13 +54,54 @@ const defaults = {
 const disclosure =
   "将标题、公开正文或摘要、历史片段和关注偏好发给 ZLHub，消耗模型额度。";
 function App() {
-  const [{ sources, articles, configured, settings = defaults }, set] =
+  const [{ sources: all, articles, configured, settings = defaults }, set] =
     useState<{
       sources: Source[];
       articles: Ranked[];
       settings?: typeof defaults;
       configured: boolean;
     }>({ sources: [], articles: [], configured: false });
+  const sources = all.filter((s) => !s.removed);
+  const [archived, setArchived] = useState(false),
+    [ticket, confirmTicket] = useState<Ticket>(),
+    [phrase, setPhrase] = useState(""),
+    [diagnosis, setDiagnosis] = useState(""),
+    [revision, refresh] = useState(0);
+  async function propose(id: number, op: Operation) {
+    warn("");
+    setPhrase("");
+    try {
+      confirmTicket(await post("propose", { id, op, session: "page" }));
+    } catch (e) {
+      warn(String(e));
+    }
+  }
+  async function decide(value: boolean) {
+    if (!ticket) return;
+    wait(true);
+    warn("");
+    try {
+      await post("decide", {
+        token: ticket.token,
+        session: ticket.session,
+        value,
+        phrase,
+      });
+      if (value) {
+        select(0);
+        setGroup("");
+        setDiagnosis("");
+        setArchived(ticket.op === "remove");
+        await load();
+      }
+      refresh((v) => v + 1);
+      confirmTicket(undefined);
+    } catch (e) {
+      warn(String(e));
+    } finally {
+      wait(false);
+    }
+  }
   const [prefs, dialog] = useState(false),
     [level, choose] = useState(""),
     [focus, focusOn] = useState(""),
@@ -94,6 +136,9 @@ function App() {
   }, []);
   function navigate(p: string, id = 0) {
     go(p);
+    setArchived(false);
+    setDiagnosis("");
+    expand(0);
     choose("");
     setGroup("");
     select(id);
@@ -266,8 +311,39 @@ function App() {
             ))}
           </datalist>
           {error && url === null && <p role="alert">{error}</p>}
+          {page === "消息源" && (
+            <>
+              <nav>
+                <button
+                  className={!archived ? "chosen" : ""}
+                  onClick={() => {
+                    setArchived(false);
+                    setGroup("");
+                    setDiagnosis("");
+                  }}
+                >
+                  订阅中 {sources.length}
+                </button>
+                <button
+                  className={archived ? "chosen" : ""}
+                  onClick={() => {
+                    setArchived(true);
+                    setGroup("");
+                    setDiagnosis("");
+                  }}
+                >
+                  已移除 {all.length - sources.length}
+                </button>
+              </nav>
+              {diagnosis && <p className="insight full">{diagnosis}</p>}
+              {archived && !all.some((s) => s.removed) && (
+                <p>暂无已移除的订阅</p>
+              )}
+            </>
+          )}
           {page === "消息源" ? (
-            sources
+            all
+              .filter((s) => !!s.removed === archived)
               .filter((s) => inGroup(s) && matches(s.name + s.url))
               .map((s) => (
                 <article key={s.id}>
@@ -285,8 +361,12 @@ function App() {
                     {s.selector} · {s.category || "未分组"}
                   </small>
                   <p>
-                    {s.paused ? "已暂停" : "下次检查 " + date(s.next)} ·
-                    最近成功 {date(s.checked)}
+                    {s.removed
+                      ? "已移除"
+                      : s.paused
+                        ? "已暂停"
+                        : "下次检查 " + date(s.next)}{" "}
+                    · 最近成功 {date(s.checked)}
                     {s.attempted ? " · 最近尝试 " + date(s.attempted) : ""}
                   </p>
                   {s.error && (
@@ -295,61 +375,107 @@ function App() {
                     </p>
                   )}
                   <footer>
-                    <button
-                      onClick={() => {
-                        const name = window.prompt(
-                          "分组名称（留空取消分组）",
-                          s.category,
-                        );
-                        if (name !== null) {
-                          setGroup("");
-                          void run("group", { id: s.id, category: name });
-                        }
-                      }}
-                    >
-                      调整分组
-                    </button>
-                    <select
-                      aria-label="检查周期"
-                      value={s.minutes}
-                      onChange={(e) =>
-                        run("configure", {
-                          id: s.id,
-                          value: !!s.paused,
-                          minutes: +e.target.value,
-                        })
-                      }
-                    >
-                      <Periods />
-                    </select>
+                    {!archived && (
+                      <>
+                        <button
+                          onClick={() => {
+                            const name = window.prompt(
+                              "分组名称（留空取消分组）",
+                              s.category,
+                            );
+                            if (name !== null) {
+                              setGroup("");
+                              void run("group", { id: s.id, category: name });
+                            }
+                          }}
+                        >
+                          调整分组
+                        </button>
+                        <select
+                          aria-label="检查周期"
+                          value={s.minutes}
+                          onChange={(e) =>
+                            run("configure", {
+                              id: s.id,
+                              value: !!s.paused,
+                              minutes: +e.target.value,
+                            })
+                          }
+                        >
+                          <Periods />
+                        </select>
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            run("configure", {
+                              id: s.id,
+                              value: !s.paused,
+                              minutes: s.minutes,
+                            })
+                          }
+                        >
+                          {s.paused ? (
+                            <>
+                              <Play />
+                              恢复
+                            </>
+                          ) : (
+                            <>
+                              <Pause />
+                              暂停
+                            </>
+                          )}
+                        </button>
+                        <button
+                          disabled={busy || !!s.paused}
+                          onClick={() => run("check", { id: s.id })}
+                        >
+                          <RefreshCw />
+                          立即检查
+                        </button>
+                        <button
+                          onClick={async () => {
+                            try {
+                              const d = await post("diagnose", { id: s.id });
+                              setDiagnosis(
+                                [
+                                  s.name + " · " + d.advice,
+                                  ...d.history.map(
+                                    (h: {
+                                      at: number;
+                                      error: string;
+                                      count: number;
+                                    }) =>
+                                      date(h.at) +
+                                      "　" +
+                                      (h.error ||
+                                        "成功读取 " + h.count + " 条"),
+                                  ),
+                                ].join("\n"),
+                              );
+                            } catch (e) {
+                              warn(String(e));
+                            }
+                          }}
+                        >
+                          诊断
+                        </button>
+                      </>
+                    )}
                     <button
                       disabled={busy}
                       onClick={() =>
-                        run("configure", {
-                          id: s.id,
-                          value: !s.paused,
-                          minutes: s.minutes,
-                        })
+                        propose(s.id, archived ? "restore" : "remove")
                       }
                     >
-                      {s.paused ? (
-                        <>
-                          <Play />
-                          恢复
-                        </>
-                      ) : (
-                        <>
-                          <Pause />
-                          暂停
-                        </>
-                      )}
+                      {archived ? "恢复订阅" : "移除订阅"}
                     </button>
                     <button
-                      disabled={busy || !!s.paused}
-                      onClick={() => run("check", { id: s.id })}
+                      className="danger"
+                      disabled={busy}
+                      onClick={() => propose(s.id, "purge")}
                     >
-                      <RefreshCw />
-                      立即检查
+                      彻底删除
                     </button>
                   </footer>
                 </article>
@@ -382,9 +508,9 @@ function App() {
                 <article key={a.id}>
                   <div className="meta">
                     <Radio />
-                    {sources
+                    {all
                       .filter((s) => (a.origins ?? [a.source]).includes(s.id))
-                      .map((s) => s.name)
+                      .map((s) => s.name + (s.removed ? "（已移除）" : ""))
                       .join(" · ")}
                     {a.result && <b className="level">{a.result.level}</b>}
                     <small>
@@ -476,7 +602,7 @@ function App() {
               {!rows.length && !!sources.length && <p>当前没有匹配的情报</p>}
             </>
           )}
-          {!sources.length && (
+          {!all.length && (
             <div className="empty">
               <div className="scope">
                 <Radar size={100} />
@@ -499,7 +625,94 @@ function App() {
         </section>
       </main>
       {panel && (
-        <Assist configured={configured} close={() => open(false)} edit={edit} />
+        <Assist
+          context={{ page, source: filter, article: expanded, category: group }}
+          revision={revision}
+          onTicket={(t) => {
+            setPhrase("");
+            warn("");
+            confirmTicket(t);
+          }}
+          configured={configured}
+          close={() => open(false)}
+          edit={edit}
+        />
+      )}
+      {ticket && (
+        <div className="veil">
+          <form
+            role="dialog"
+            aria-label="确认操作"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void decide(true);
+            }}
+          >
+            <h2>
+              {
+                {
+                  purge: "彻底删除",
+                  remove: "移除订阅",
+                  restore: "恢复订阅",
+                  pause: "暂停",
+                  resume: "恢复",
+                  interval: "调整周期",
+                }[ticket.op]
+              }
+            </h2>
+            <b>{ticket.name}</b>
+            <p>
+              {ticket.url} {ticket.selector}
+            </p>
+            {ticket.op === "remove" && (
+              <p>停止采集，保留历史情报、收藏和分析。可在「已移除」中恢复。</p>
+            )}
+            {ticket.op === "interval" && (
+              <p>
+                {ticket.before} 分钟 → {ticket.minutes} 分钟
+              </p>
+            )}
+            {ticket.op === "purge" && (
+              <>
+                <p className="danger">
+                  永久删除 {ticket.exclusive} 篇独有情报（含 {ticket.stars}{" "}
+                  篇收藏）、修订和分析。保留 {ticket.shared}{" "}
+                  篇共享情报。无法撤销。
+                </p>
+                <label>输入「彻底删除」确认</label>
+                <input
+                  autoFocus
+                  aria-label="确认文字"
+                  value={phrase}
+                  onChange={(e) => setPhrase(e.target.value)}
+                />
+              </>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <footer>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => decide(false)}
+              >
+                取消
+              </button>
+              <button
+                disabled={
+                  busy || (ticket.op === "purge" && phrase !== "彻底删除")
+                }
+                className={ticket.op === "purge" ? "danger" : "primary"}
+              >
+                {ticket.op === "purge" ? "确认彻底删除" : "确认操作"}
+              </button>
+            </footer>
+            {error && (
+              <button type="button" onClick={() => confirmTicket(undefined)}>
+                关闭窗口
+              </button>
+            )}
+          </form>
+        </div>
       )}
       {url !== null && (
         <div className="veil">
@@ -771,14 +984,58 @@ function Preferences({
   );
 }
 function Assist({
+  context,
+  revision,
+  onTicket,
   configured,
   close,
   edit,
 }: {
+  context: object;
+  revision: number;
+  onTicket: (t: Ticket) => void;
   configured: boolean;
   close: () => void;
   edit: (s: string) => void;
 }) {
+  const [session, switchTo] = useState<string>(
+    () => localStorage.getItem("radar-session") || crypto.randomUUID(),
+  );
+  const [sessions, setSessions] = useState<
+    { session: string; title: string }[]
+  >([]);
+  const [history, setHistory] = useState<{
+    turns: { question: string; answer: string; status: string }[];
+    actions: { ticket?: Ticket; label: string; id: number; status: string }[];
+  }>({ turns: [], actions: [] });
+  const [reload, bump] = useState(0);
+  useEffect(() => {
+    let current = true;
+    localStorage.setItem("radar-session", session);
+    Promise.all([
+      fetch("/api/sessions").then((r) => r.json()),
+      post("history", { session }),
+    ])
+      .then(([list, data]) => {
+        if (current) {
+          setSessions(list);
+          setHistory(data);
+        }
+      })
+      .catch(() => {
+        if (current) setStatus("会话加载失败");
+      });
+    return () => {
+      current = false;
+    };
+  }, [session, revision, reload]);
+  function change(id: string) {
+    setHistory({ turns: [], actions: [] });
+    switchTo(id);
+    append("");
+    suggest("");
+    type("");
+  }
   const [q, type] = useState(""),
     [answer, append] = useState(""),
     [job, setJob] = useState<AbortController>(),
@@ -812,10 +1069,11 @@ function Assist({
     append("");
     suggest("");
     try {
+      type("");
       const r = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: q }),
+        body: JSON.stringify({ text: q, session, ...context }),
         signal: ctrl.signal,
       });
       if (!r.ok) {
@@ -841,6 +1099,7 @@ function Assist({
       append((v) => v + (ctrl.signal.aborted ? "已停止" : "请求失败"));
     } finally {
       setJob(undefined);
+      bump((n) => n + 1);
     }
   }
   return (
@@ -856,6 +1115,42 @@ function Assist({
       </button>
       <h2>雷达助手</h2>
       <small>Pi · ZLHub</small>
+      <button disabled={!!job} onClick={() => change(crypto.randomUUID())}>
+        新建会话
+      </button>
+      <select
+        disabled={!!job}
+        aria-label="历史会话"
+        value={session}
+        onChange={(e) => change(e.target.value)}
+      >
+        {!sessions.some((s) => s.session === session) && (
+          <option value={session}>新会话</option>
+        )}
+        {sessions.map((s) => (
+          <option key={s.session} value={s.session}>
+            {s.title}
+          </option>
+        ))}
+      </select>
+      {history.turns.map((t, i) => (
+        <div key={i}>
+          <b>{t.question}</b>
+          <p className="full">{t.answer}</p>
+          <small>{t.status}</small>
+        </div>
+      ))}
+      {history.actions.map((a, i) =>
+        a.ticket ? (
+          <button key={a.ticket.token} onClick={() => onTicket(a.ticket!)}>
+            {a.label} · {a.ticket.name} · 待确认
+          </button>
+        ) : (
+          <p key={i}>
+            {a.label} #{a.id} · {a.status}
+          </p>
+        ),
+      )}
       {configured ? (
         <>
           <p>查询订阅状态、检索文章，或提供地址准备订阅。</p>
@@ -869,17 +1164,38 @@ function Assist({
             placeholder="最近有哪些来源采集失败？"
           />
           {job ? (
-            <button onClick={() => job.abort()}>
-              <Square />
-              停止
-            </button>
+            <>
+              <button
+                disabled={!q.trim()}
+                onClick={async () => {
+                  try {
+                    await post("steer", { session, text: q });
+                    type("");
+                  } catch (e) {
+                    setStatus(String(e));
+                  }
+                }}
+              >
+                追加指令
+              </button>
+              <button onClick={() => job.abort()}>
+                <Square />
+                停止
+              </button>
+            </>
           ) : (
             <button disabled={!q.trim()} className="primary" onClick={ask}>
               <ArrowUp />
               发送
             </button>
           )}
-          <p style={{ whiteSpace: "pre-wrap" }}>{answer}</p>
+          <p style={{ whiteSpace: "pre-wrap" }}>
+            {job ||
+            !history.turns.length ||
+            answer !== history.turns.at(-1)?.answer
+              ? answer
+              : ""}
+          </p>
           {proposal && <button onClick={() => edit(proposal)}>预览订阅</button>}
         </>
       ) : (

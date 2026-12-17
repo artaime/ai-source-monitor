@@ -241,15 +241,36 @@ select {
     conic-gradient(from 30deg, #a1e4d8, transparent 25%, #eff9fa);
 }
 .agent {
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow-y: auto;
   width: min(340px, 100%);
   overflow-wrap: anywhere;
 }
 .veil {
+  z-index: 10;
   position: fixed;
   inset: 0;
   background: #18314a55;
   display: grid;
   place-items: center;
+}
+.danger {
+  color: #ac321e;
+}
+button.danger:hover {
+  background: #ffefea;
+  color: #91270e;
+}
+.agent select {
+  width: 100%;
+  margin: 8px 0 16px;
+}
+.agent .full {
+  padding: 10px;
+  background: white;
+  border-radius: 8px;
 }
 form {
   background: white;

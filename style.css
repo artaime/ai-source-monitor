@@ -173,6 +173,194 @@ section {
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
+.hookBar,
+.hookHead,
+.hookRules,
+.hookRules div,
+.hookStatus,
+.hookStatus b,
+.hookHead small,
+.hookHead small span,
+.hookActions,
+.hookTime {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hookBar,
+.hookTime {
+  justify-content: space-between;
+  margin: 22px 0;
+}
+.hookBar h3,
+.hookHead h3,
+.hookEdit h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.hookBar small {
+  background: #edf3f6;
+  padding: 2px 7px;
+  border-radius: 9px;
+}
+.hookCard {
+  border: 1px solid #d7e3eb;
+  border-radius: 15px;
+  margin: 16px 0;
+  background: white;
+  overflow: hidden;
+  box-shadow: 0 3px 12px #16324706;
+  font-size: 14px;
+}
+.hookHead {
+  padding: 20px 22px;
+  gap: 14px;
+}
+.hookHead div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hookHead small {
+  margin-top: 5px;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+.hookHead small span,
+.hookStatus b {
+  color: #087970;
+  gap: 4px;
+}
+.hookIcon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  color: #087970;
+  background: #def3f0;
+  flex: none;
+}
+.hookHead button,
+.hookTime button {
+  margin-left: auto;
+  flex: none;
+  color: #087970;
+  border: 1px solid #badbd6;
+  background: #f2fbf9;
+}
+.hookHead button:hover,
+.hookTime button:hover {
+  background: #ddf2ee;
+}
+.bulletins svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.hookIcon svg {
+  width: 21px;
+  height: 21px;
+}
+.hookRules {
+  margin: 0 22px;
+  background: #f5f8fb;
+  border-radius: 10px;
+  padding: 14px 18px;
+  color: #536b80;
+}
+.hookRules div {
+  flex: 1;
+}
+.hookRules div + div {
+  border-left: 1px solid #dce5ec;
+  padding-left: 22px;
+}
+.hookRules b {
+  color: #21394f;
+  margin-left: auto;
+}
+.hookStatus {
+  margin: 16px 22px;
+  color: #576e83;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.hookStatus small {
+  font-size: 13px;
+}
+.hookActions {
+  border-top: 1px solid #e7edf2;
+  padding: 7px 12px;
+  flex-wrap: wrap;
+}
+.hookActions button:last-child {
+  margin-left: auto;
+  color: #b44343;
+}
+.hookActions button:last-child:hover {
+  background: #fff1ef;
+}
+form.hookTime {
+  width: 100%;
+  background: #f6f9fb;
+  padding: 12px 18px;
+  border-radius: 12px;
+  flex-wrap: wrap;
+}
+.hookTime label {
+  margin: 0;
+  flex-wrap: wrap;
+}
+.hookTime input {
+  width: auto;
+}
+.hookEdit form button {
+  display: inline-flex;
+  margin-right: 8px;
+}
+.hookEdit label input:not([type="checkbox"]),
+.hookEdit select {
+  flex: 1;
+  min-width: 160px;
+}
+@media (max-width: 680px) {
+  .hookHead {
+    padding: 15px;
+    gap: 9px;
+  }
+  .hookIcon {
+    display: none;
+  }
+  .hookRules {
+    align-items: stretch;
+    flex-direction: column;
+    margin: 0 12px;
+    padding: 12px;
+  }
+  .hookRules div + div {
+    border: 0;
+    padding: 0;
+  }
+  .hookActions {
+    gap: 2px;
+    justify-content: space-between;
+    padding: 6px;
+  }
+  .hookActions button {
+    font-size: 12px;
+    padding: 8px 4px;
+  }
+  .hookActions button:last-child {
+    margin: 0;
+  }
+  .hookActions svg {
+    display: none;
+  }
+  .hookStatus {
+    margin: 14px;
+  }
+}
 .noticeCard form {
   padding: 0;
   max-height: none;

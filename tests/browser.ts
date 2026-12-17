@@ -22,12 +22,14 @@ try {
     await click("简报与通知");
     await click("通知设置");
     await page.getByLabel("生成时间").fill("09:15");
-    await click("保存通知设置");
+    await click("保存时间");
     await page.getByText("通知设置已保存").waitFor();
     await page.reload();
     await click("简报与通知");
     await click("通知设置");
     assert.equal(await page.getByLabel("生成时间").inputValue(), "09:15");
+    await click("新增通知");
+    await page.getByLabel("通知名称").fill("研发群");
     await page.getByLabel("接收地址").fill("https://127.0.0.1/test");
     await click("保存通知设置");
     await page.getByText(/请使用有效的公网/).waitFor();
@@ -38,7 +40,7 @@ try {
     await page.getByLabel("自定义关键词").fill("科技观察");
     await click("保存通知设置");
     await page.getByText("通知设置已保存").waitFor();
-    await page.getByRole("heading", { name: "钉钉群机器人" }).waitFor();
+    await page.getByRole("heading", { name: "研发群" }).waitFor();
     const current = await (
       await page.request.get("http://127.0.0.1:4618/api/notifications")
     ).json();
@@ -46,7 +48,12 @@ try {
       route.fulfill({
         json: {
           ...current,
-          lastTest: { state: "已受理", status: 200, updated: Date.now() },
+          channels: [
+            {
+              ...current.channels[0],
+              lastTest: { state: "已受理", status: 200, updated: Date.now() },
+            },
+          ],
         },
       }),
     );
@@ -58,9 +65,30 @@ try {
       "",
     );
     await click("取消编辑");
+    await click("新增通知");
+    await page.getByLabel("通知名称").fill("产品群");
+    await page
+      .getByLabel("接收地址")
+      .fill("https://oapi.dingtalk.com/robot/send?access_token=mock2");
+    await click("保存通知设置");
+    await page.getByRole("heading", { name: "产品群" }).waitFor();
+    assert.equal(await page.locator(".hookCard").count(), 2);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(
+        await page
+          .locator(".hookCard")
+          .first()
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      );
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
     page.once("dialog", (dialog) => dialog.accept());
     await click("移除渠道");
-    await page.getByText("Webhook · 未配置").waitFor();
+    await page
+      .getByRole("heading", { name: "研发群" })
+      .waitFor({ state: "hidden" });
+    assert.equal(await page.locator(".hookCard").count(), 1);
     await click("投递记录");
     await page.getByText("暂无投递记录").waitFor();
     await click("情报中心");

@@ -1,4 +1,15 @@
 import { useEffect, useState } from "react";
+import {
+  Plus,
+  Send,
+  Radio,
+  Clock3,
+  ShieldCheck,
+  Trash2,
+  Pencil,
+  History,
+  CheckCircle2,
+} from "lucide-react";
 import type { notifications } from "./notifications.ts";
 type Data = ReturnType<ReturnType<typeof notifications>["view"]>;
 const stamp = (ms: number) =>
@@ -16,9 +27,9 @@ export function Notifications({
   post: (action: string, body: object) => Promise<Data>;
 }) {
   const [data, set] = useState<Data>(),
-    [draftDing, detect] = useState<boolean>(),
-    [revision, saved] = useState(0),
-    [editing, edit] = useState(false),
+    [editing, edit] = useState<number | null>(null),
+    [filter, filterBy] = useState(0),
+    [testing, test] = useState(0),
     [tab, choose] = useState("每日简报"),
     [message, tell] = useState(""),
     [pending, lock] = useState("");
@@ -48,12 +59,10 @@ export function Notifications({
     try {
       set(await post(action, body));
       if (action === "notifications") {
-        detect(undefined);
-        edit(false);
-        saved((n) => n + 1);
+        edit(null);
       }
       tell(
-        action === "notifications"
+        action === "notifications" || action === "reportTime"
           ? "通知设置已保存"
           : action === "testHook"
             ? ""
@@ -66,6 +75,9 @@ export function Notifications({
       lock("");
     }
   }
+  const selected = data?.channels.find((c) => c.id === editing);
+  const logs =
+    data?.logs.filter((l) => !filter || l.channelId === filter) ?? [];
   return (
     <section className="bulletins">
       <h1>简报与通知</h1>
@@ -77,8 +89,8 @@ export function Notifications({
             onClick={() => {
               choose(t);
               if (t !== tab) {
-                detect(undefined);
-                edit(false);
+                edit(null);
+                filterBy(0);
               }
               tell("");
             }}
@@ -122,169 +134,248 @@ export function Notifications({
           ))}
         </>
       )}
-      {data?.channel && tab === "通知设置" && !editing && (
-        <div className="noticeCard">
-          <div className="heading">
-            <h3>{data.ding ? "钉钉群机器人" : data.channel}</h3>
+      {data && tab === "通知设置" && editing === null && (
+        <>
+          <div className="hookBar">
+            <h3>
+              通知渠道 <small>{data.channels.length}</small>
+            </h3>
             <button
               className="primary"
-              disabled={
-                busy ||
-                ["待发送", "发送中", "等待重试"].includes(
-                  data.lastTest?.state ?? "",
-                )
-              }
-              onClick={() => void act("testHook", {})}
+              disabled={busy}
+              onClick={() => {
+                tell("");
+                edit(0);
+              }}
             >
-              {pending === "testHook" ? "正在测试…" : "测试通知"}
+              <Plus />
+              新增通知
             </button>
           </div>
-          <p>
-            已保存 {data.signed && " · 已加签"}{" "}
-            {data.keyword && " · 关键词 " + data.keyword}
-          </p>
-          <p>
-            即时提醒 · {data.level === "精选" ? "重要和精选" : data.level}
-            　每日简报 · 北京时间 {data.time}{" "}
-            {data.daily ? "推送" : "仅本地生成"}
-          </p>
-          <p>
-            点击测试通知会向{data.ding ? "钉钉群" : "当前渠道"}
-            发送一条测试消息。
-          </p>
-          <div role="status">
-            {pending === "testHook" ? (
-              "正在发送，请稍候…"
-            ) : data.lastTest ? (
-              <>
-                {stamp(data.lastTest.updated)} ·{" "}
-                {data.lastTest.state === "已受理"
-                  ? data.ding
-                    ? "钉钉已受理，请在群内确认收到消息"
-                    : "接收端已受理"
-                  : data.lastTest.state === "结果未知"
-                    ? "结果未知，请先检查接收端再重试"
-                    : "测试" + data.lastTest.state}
-                {!!data.lastTest.dingCode
-                  ? " · 钉钉错误码 " + data.lastTest.dingCode
-                  : data.lastTest.status
-                    ? " · HTTP " + data.lastTest.status
-                    : ""}
-              </>
-            ) : (
-              "暂无测试记录"
-            )}
-          </div>
-          <button
-            onClick={() => {
-              edit(true);
-              tell("");
-            }}
-            disabled={busy}
-          >
-            编辑通知设置
-          </button>
-          <button
-            onClick={() => {
-              choose("投递记录");
-              tell("");
-            }}
-          >
-            查看投递记录
-          </button>
-          <button
-            disabled={busy}
-            onClick={() => {
-              if (
-                confirm(
-                  "移除已保存的通知渠道并取消待投递任务？本地简报会保留。",
-                )
-              )
-                void act("notifications", {
-                  time: data.time,
-                  level: data.level,
-                  daily: data.daily,
-                  clear: true,
-                });
-            }}
-          >
-            移除渠道
-          </button>
-        </div>
-      )}
-      {data && tab === "通知设置" && (!data.channel || editing) && (
-        <div className="noticeCard" key={revision}>
-          <h3>每日简报</h3>
-          <label>
-            生成时间（北京时间）
-            <input
-              type="time"
-              form="delivery"
-              name="time"
-              defaultValue={data.time}
-              required
-            />
-          </label>
-          <h3>
-            Webhook · {data.ding ? "钉钉群机器人" : data.channel || "未配置"}
-          </h3>
-          <p>
-            支持通用 HTTPS
-            和钉钉群机器人。粘贴钉钉地址后可设置加签和关键词。地址与密钥仅保存在本机数据库。
-          </p>
+          {!data.channels.length && (
+            <p>
+              还没有通知渠道。添加钉钉群机器人后，可接收重要提醒和每日简报。
+            </p>
+          )}
+          {data.channels.map((c) => {
+            const t = c.lastTest;
+            const sending = pending === "testHook" && testing === c.id;
+            return (
+              <div key={c.id} className="hookCard">
+                <div className="hookHead">
+                  <span className="hookIcon">
+                    <Send />
+                  </span>
+                  <div>
+                    <h3>{c.name}</h3>
+                    <small>
+                      {c.ding ? "钉钉群机器人" : c.channel}
+                      {c.signed && (
+                        <span>
+                          <ShieldCheck />
+                          已加签
+                        </span>
+                      )}
+                      {c.keyword && " · " + c.keyword}
+                    </small>
+                  </div>
+                  <button
+                    title="向该渠道发送一条测试消息"
+                    disabled={
+                      busy ||
+                      ["待发送", "发送中", "等待重试"].includes(t?.state ?? "")
+                    }
+                    onClick={() => {
+                      test(c.id);
+                      void act("testHook", { channelId: c.id });
+                    }}
+                  >
+                    <Radio />
+                    {sending ? "正在测试…" : "测试通知"}
+                  </button>
+                </div>
+                <div className="hookRules">
+                  <div>
+                    <Radio />
+                    即时提醒{" "}
+                    <b>
+                      {c.level === "精选"
+                        ? "重要和精选"
+                        : c.level === "重要"
+                          ? "仅重要"
+                          : "关闭"}
+                    </b>
+                  </div>
+                  <div>
+                    <Clock3 />
+                    每日简报 <b>{c.daily ? data.time + " 推送" : "关闭"}</b>
+                  </div>
+                </div>
+                <div role="status" className="hookStatus">
+                  {sending ? (
+                    "正在发送测试消息…"
+                  ) : !t ? (
+                    "尚未测试"
+                  ) : (
+                    <>
+                      {t.state === "已受理" ? (
+                        <b>
+                          <CheckCircle2 />
+                          {c.ding ? "钉钉已受理" : "接收端已受理"}
+                        </b>
+                      ) : (
+                        <span>测试{t.state}</span>
+                      )}
+                      <small>
+                        {stamp(t.updated)}{" "}
+                        {t.dingCode
+                          ? " · 钉钉错误码 " + t.dingCode
+                          : t.status
+                            ? " · HTTP " + t.status
+                            : ""}
+                      </small>
+                      {t.state === "结果未知" &&
+                        "请先检查接收端，再决定是否重试"}
+                      {t.state === "已受理" && c.ding && "请在群内确认收到消息"}
+                    </>
+                  )}
+                </div>
+                <div className="hookActions">
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      tell("");
+                      edit(c.id);
+                    }}
+                  >
+                    <Pencil />
+                    编辑通知设置
+                  </button>
+                  <button
+                    onClick={() => {
+                      filterBy(c.id);
+                      choose("投递记录");
+                      tell("");
+                    }}
+                  >
+                    <History />
+                    查看投递记录
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "移除「" + c.name + "」并取消该渠道待投递的任务？",
+                        )
+                      )
+                        void act("notifications", {
+                          channelId: c.id,
+                          clear: true,
+                          time: data.time,
+                          level: c.level,
+                          daily: c.daily,
+                        });
+                    }}
+                  >
+                    <Trash2 />
+                    移除渠道
+                  </button>
+                </div>
+              </div>
+            );
+          })}
           <form
-            id="delivery"
+            key={data.time}
+            className="hookTime"
             onSubmit={(e) => {
               e.preventDefault();
-              const f = new FormData(e.currentTarget);
-              void act("notifications", {
-                time: f.get("time"),
-                level: f.get("level"),
-                url: f.get("url"),
-                secret: f.get("secret") ?? "",
-                keyword: f.get("keyword") ?? "",
-                unsigned: f.has("unsigned"),
-                daily: f.has("daily"),
+              void act("reportTime", {
+                time: new FormData(e.currentTarget).get("time"),
               });
             }}
           >
             <label>
-              接收地址
+              <Clock3 />
+              简报生成时间（北京时间）
               <input
-                name="url"
-                onChange={(e) => {
-                  const value = e.target.value.trim();
-                  detect(
-                    value
-                      ? value.startsWith("https://oapi.dingtalk.com/")
-                      : undefined,
-                  );
-                }}
-                type="password"
-                autoComplete="new-password"
-                placeholder={data.channel ? "留空保留当前地址" : "https://…"}
+                name="time"
+                required
+                type="time"
+                defaultValue={data.time}
               />
             </label>
-            {(draftDing ?? data.ding) && (
+            <button disabled={busy}>保存时间</button>
+          </form>
+        </>
+      )}
+      {data && tab === "通知设置" && editing !== null && (
+        <div className="noticeCard hookEdit" key={editing}>
+          <h3>{selected ? "编辑通知设置" : "新增通知"}</h3>
+          <p>
+            {selected && !selected.ding
+              ? "通用 Webhook"
+              : "钉钉群机器人 · 请按群机器人的安全设置填写加签密钥或关键词。更换机器人时请重新填写密钥。"}
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              void act("notifications", {
+                channelId: editing,
+                name: f.get("name"),
+                url: f.get("url"),
+                secret: f.get("secret"),
+                unsigned: f.has("unsigned"),
+                keyword: f.get("keyword"),
+                level: f.get("level"),
+                daily: f.has("daily"),
+                time: data.time,
+              });
+            }}
+          >
+            <label>
+              通知名称
+              <input
+                name="name"
+                maxLength={40}
+                required
+                placeholder="例如，AI 研发群"
+                defaultValue={selected?.name}
+              />
+            </label>
+            <label>
+              接收地址
+              <input
+                type="password"
+                autoComplete="new-password"
+                name="url"
+                required={!selected}
+                placeholder={
+                  selected
+                    ? "留空保留已保存的地址"
+                    : "https://oapi.dingtalk.com/robot/send?access_token=…"
+                }
+              />
+            </label>
+            {(!selected || selected.ding) && (
               <>
-                <p>
-                  钉钉群机器人 ·
-                  请按机器人安全设置填写。更换机器人时需重新填写加签密钥。
-                </p>
                 <label>
                   加签密钥
                   <input
-                    name="secret"
                     type="password"
                     autoComplete="new-password"
+                    name="secret"
                     placeholder={
-                      data.signed ? "已保存，留空保留原密钥" : "SEC…（可选）"
+                      selected?.signed
+                        ? "已保存，留空保留原密钥"
+                        : "SEC…（可选）"
                     }
                   />
                 </label>
-                {data.signed && (
+                {selected?.signed && (
                   <label>
-                    <input type="checkbox" name="unsigned" />
+                    <input name="unsigned" type="checkbox" />
                     清除加签密钥
                   </label>
                 )}
@@ -292,8 +383,8 @@ export function Notifications({
                   自定义关键词
                   <input
                     name="keyword"
-                    defaultValue={data.keyword}
                     maxLength={80}
+                    defaultValue={selected?.keyword}
                     placeholder="可选，包含在每条消息中"
                   />
                 </label>
@@ -301,32 +392,33 @@ export function Notifications({
             )}
             <label>
               即时提醒
-              <select name="level" defaultValue={data.level}>
+              <select name="level" defaultValue={selected?.level ?? "重要"}>
                 <option>重要</option>
                 <option value="精选">重要和精选</option>
                 <option>关闭</option>
               </select>
             </label>
             <label>
-              <input type="checkbox" name="daily" defaultChecked={data.daily} />
-              推送每日简报
+              <input
+                type="checkbox"
+                name="daily"
+                defaultChecked={selected?.daily ?? true}
+              />
+              推送每日简报（北京时间 {data.time}）
             </label>
-            <button disabled={busy} className="primary">
+            <button className="primary" disabled={busy}>
               保存通知设置
             </button>
-            {editing && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  edit(false);
-                  detect(undefined);
-                  tell("");
-                }}
-              >
-                取消编辑
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                edit(null);
+                tell("");
+              }}
+            >
+              取消编辑
+            </button>
           </form>
         </div>
       )}
@@ -336,11 +428,14 @@ export function Notifications({
             最近 100
             次投递任务。已受理表示接收端返回成功，结果未知时请先核对接收端。
           </p>
-          {!data.logs.length && <div className="noticeCard">暂无投递记录</div>}
-          {data.logs.map((l) => (
+          {!logs.length && <div className="noticeCard">暂无投递记录</div>}
+          {!!filter && (
+            <button onClick={() => filterBy(0)}>查看全部渠道</button>
+          )}
+          {logs.map((l) => (
             <div className="noticeRow" key={l.id}>
               <b>
-                {l.kind} ·{" "}
+                {l.name || "钉钉群机器人"} · {l.kind} ·{" "}
                 {l.title || (l.kind === "简报" ? stamp(l.ref) : "#" + l.id)}
               </b>
               <span>

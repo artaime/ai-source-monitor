@@ -21,10 +21,18 @@ app.register(files, { root: import.meta.dirname + "/dist" });
 app.get("/api/data", () => ({
   sources: db.sources(),
   articles: db.articles(),
+  settings: db.rank.settings(),
   configured,
 }));
 let supportsTools: boolean | null | undefined;
 type Input = {
+  scope: string;
+  focus: string;
+  must: string;
+  cap: number;
+  feedback: number;
+  title: string;
+  summary: string;
   mode?: string;
   selector?: string;
   category?: string;
@@ -42,6 +50,46 @@ app.post<{ Body: Input; Params: { action: string } }>(
       .trim()
       .slice(0, 40);
     const action = req.params.action;
+    const pref = {
+      focus: String(req.body.focus ?? "").slice(0, 1500),
+      must: String(req.body.must ?? "").slice(0, 500),
+    };
+    if (["preferences", "feedback", "analyze", "sample"].includes(action)) {
+      try {
+        if (action === "preferences") {
+          if (
+            !/^(global|group:.+|source:\d+)$/.test(req.body.scope) ||
+            req.body.scope.length > 100
+          )
+            throw Error("偏好范围无效");
+          db.rank.budget(value, req.body.cap);
+          db.rank.preference(req.body.scope, pref);
+        }
+        if (action === "feedback") db.rank.feedback(id, req.body.feedback);
+        if (action === "analyze" || action === "sample") {
+          if (!configured) throw Error("请先配置 ZLHub");
+          if (action === "sample")
+            return await db.rank.preview(
+              {
+                title: String(req.body.title),
+                summary: String(req.body.summary),
+                address: "",
+              },
+              category,
+              pref,
+            );
+          await db.rank.run(id);
+        }
+        return { ok: true };
+      } catch (e) {
+        const message =
+          e instanceof Error &&
+          /^(偏好|每日|分析|已达|反馈|文章|请先|证据)/.test(e.message)
+            ? e.message
+            : "模型调用失败，请检查配置或稍后再试";
+        return res.code(400).send({ message });
+      }
+    }
     if (action === "models") {
       if (!configured) return res.code(400).send({ message: "请先配置 ZLHub" });
       try {
@@ -56,14 +104,12 @@ app.post<{ Body: Input; Params: { action: string } }>(
           tools: supportsTools,
         };
       } catch (e) {
-        return res
-          .code(502)
-          .send({
-            message:
-              e instanceof Error && /^(ZLHub|模型目录|无法识别)/.test(e.message)
-                ? e.message
-                : "无法连接模型目录，请核对服务地址和网络",
-          });
+        return res.code(502).send({
+          message:
+            e instanceof Error && /^(ZLHub|模型目录|无法识别)/.test(e.message)
+              ? e.message
+              : "无法连接模型目录，请核对服务地址和网络",
+        });
       }
     }
     if (action === "preview" || action === "add") {
@@ -88,7 +134,8 @@ app.post<{ Body: Input; Params: { action: string } }>(
           return { ...feed, items: feed.items.slice(0, 3) };
         if (!Number.isInteger(minutes) || minutes < 5 || minutes > 10080)
           throw Error("检查周期无效");
-        db.save(feed, address, minutes, undefined, rule, category);
+        const key = db.save(feed, address, minutes, undefined, rule, category);
+        db.rank.preference("source:" + key, pref);
       } catch (e) {
         return res
           .code(400)
@@ -169,3 +216,11 @@ await app.listen({ port, host: "127.0.0.1" });
 console.log("Tech Radar http://127.0.0.1:" + port);
 tick();
 setInterval(tick, 30000);
+if (configured)
+  setInterval(
+    () =>
+      void db.rank
+        .work()
+        .catch(() => console.warn("自动分析未完成，请查看情报状态")),
+    5000,
+  );

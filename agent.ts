@@ -20,6 +20,32 @@ export const configured = !!(
   process.env.ZLHUB_BASE_URL &&
   process.env.ZLHUB_MODEL
 );
+export async function discoverModels(env = process.env, request = fetch) {
+  const root = route(env.ZLHUB_BASE_URL!, "").baseUrl;
+  const res = await request(root + "/models", {
+    headers: { Authorization: "Bearer " + env.ZLHUB_API_KEY },
+    redirect: "error",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok)
+    throw Error(
+      res.status === 401 || res.status === 403
+        ? "ZLHub 鉴权失败"
+        : res.status === 429
+          ? "ZLHub 请求限流"
+          : "模型目录 HTTP " + res.status,
+    );
+  const body = (await res.json()) as {
+    data?: { id: string; tool_call?: boolean }[];
+  };
+  if (!Array.isArray(body.data)) throw Error("无法识别模型目录");
+  return body.data
+    .filter((m) => typeof m?.id === "string")
+    .map((m) => ({
+      id: m.id,
+      tools: typeof m.tool_call === "boolean" ? m.tool_call : null,
+    }));
+}
 export function assistant(
   sources: Source[],
   articles: Article[],
@@ -96,7 +122,14 @@ export function assistant(
           .filter((a) =>
             a.title.toLowerCase().includes(String(args.query).toLowerCase()),
           )
-          .slice(0, 12);
+          .slice(0, 12)
+          .map(({ title, address, source, published, summary }) => ({
+            title,
+            address,
+            source,
+            published,
+            summary: summary.slice(0, 650),
+          }));
         return {
           content: [{ type: "text", text: JSON.stringify(rows) }],
           details: {},

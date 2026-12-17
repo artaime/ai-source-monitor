@@ -1,6 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
-import { collect } from "./feed.ts";
-export type Source = {
+import { collect, type Rule, checkRule } from "./feed.ts";
+export type Source = Rule & {
+  category: string;
+  attempted: number;
+  failures: number;
+  cursor: string;
   id: number;
   url: string;
   name: string;
@@ -20,17 +24,39 @@ export type Article = {
   seen: number;
   star: number;
   added: number;
+  previous: string | null;
 };
 export function openStore(path: string, fetchFeed = collect) {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY,url TEXT UNIQUE,name TEXT,minutes INTEGER,paused INTEGER DEFAULT 0,checked INTEGER,error TEXT DEFAULT '',next INTEGER);
     CREATE TABLE IF NOT EXISTS articles(id INTEGER PRIMARY KEY,source INTEGER,uid TEXT,title TEXT,summary TEXT,address TEXT,published INTEGER,seen INTEGER,star INTEGER DEFAULT 0,added INTEGER,UNIQUE(source,uid));`);
+  if (
+    !db
+      .prepare("PRAGMA table_info(sources)")
+      .all()
+      .some((c) => c.name === "mode")
+  ) {
+    db.exec(`BEGIN IMMEDIATE;
+      CREATE TABLE sources_v2(
+        id INTEGER PRIMARY KEY,url TEXT,name TEXT,minutes INTEGER,paused INTEGER DEFAULT 0,
+        checked INTEGER,error TEXT DEFAULT '',next INTEGER,mode TEXT DEFAULT 'auto',
+        selector TEXT DEFAULT '',category TEXT DEFAULT '',failures INTEGER DEFAULT 0,
+        attempted INTEGER DEFAULT 0,cursor TEXT DEFAULT '',UNIQUE(url,mode,selector));
+      INSERT INTO sources_v2(id,url,name,minutes,paused,checked,error,next)
+        SELECT id,url,name,minutes,paused,checked,error,next FROM sources;
+      DROP TABLE sources;
+      ALTER TABLE sources_v2 RENAME TO sources;
+      COMMIT;`);
+  }
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY,article INTEGER,title TEXT,summary TEXT,changed INTEGER); CREATE INDEX IF NOT EXISTS article_history ON revisions(article,id)",
+  );
   const sources = () => db.prepare("SELECT * FROM sources").all() as Source[];
   const articles = () =>
     db
       .prepare(
-        "SELECT * FROM articles ORDER BY added DESC,coalesce(published,0) DESC,id DESC LIMIT 500",
+        "SELECT *, (SELECT title||char(10)||summary FROM revisions WHERE article=articles.id ORDER BY id DESC LIMIT 1) AS previous FROM articles ORDER BY added DESC,coalesce(published,0) DESC,id DESC LIMIT 500",
       )
       .all() as Article[];
   const busy = new Set<number>();
@@ -42,6 +68,8 @@ export function openStore(path: string, fetchFeed = collect) {
     url: string,
     minutes: number,
     id?: number,
+    rule: Rule = checkRule(),
+    category = "",
   ) {
     const now = Date.now();
     db.exec("BEGIN");
@@ -50,10 +78,47 @@ export function openStore(path: string, fetchFeed = collect) {
         id ??
         Number(
           db
-            .prepare("INSERT INTO sources(url,name,minutes) VALUES(?,?,?)")
-            .run(url, feed.name, minutes).lastInsertRowid,
+            .prepare(
+              "INSERT INTO sources(url,name,minutes,mode,selector,category) VALUES(?,?,?,?,?,?)",
+            )
+            .run(url, feed.name, minutes, rule.mode, rule.selector, category)
+            .lastInsertRowid,
         );
-      for (const item of feed.items.slice().reverse())
+      const sourcesHaveCursor =
+        id &&
+        db.prepare("SELECT cursor FROM sources WHERE id=?").get(id)?.cursor;
+      const existing = db.prepare(
+        "SELECT id,title,summary FROM articles WHERE source=? AND uid=?",
+      );
+      for (const item of feed.items.slice().reverse()) {
+        const old = existing.get(key, item.uid);
+        if (old) {
+          if (
+            (rule.mode !== "region" && old.title !== item.title) ||
+            old.summary !== item.summary
+          ) {
+            if (
+              !sourcesHaveCursor &&
+              typeof old.summary === "string" &&
+              old.summary.length === 650 &&
+              item.summary.startsWith(old.summary) &&
+              old.title === item.title
+            ) {
+              db.prepare("UPDATE articles SET summary=? WHERE id=?").run(
+                item.summary,
+                old.id,
+              );
+              continue;
+            }
+            db.prepare(
+              "INSERT INTO revisions(article,title,summary,changed) VALUES(?,?,?,?)",
+            ).run(old.id, old.title, old.summary, now);
+            db.prepare(
+              "UPDATE articles SET title=?,summary=?,address=?,seen=0,added=? WHERE id=?",
+            ).run(item.title, item.summary, item.address, now, old.id);
+          }
+          continue;
+        }
         insert.run(
           key,
           item.uid,
@@ -64,11 +129,10 @@ export function openStore(path: string, fetchFeed = collect) {
           id ? 0 : 1,
           now,
         );
-      db.prepare("UPDATE sources SET checked=?,next=?,error='' WHERE id=?").run(
-        now,
-        now + minutes * 60000,
-        key,
-      );
+      }
+      db.prepare(
+        "UPDATE sources SET failures=0,attempted=?,cursor=?,checked=?,next=?,error='' WHERE id=?",
+      ).run(now, feed.items[0].uid, now, now + minutes * 60000, key);
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");
@@ -79,13 +143,17 @@ export function openStore(path: string, fetchFeed = collect) {
     if (busy.has(s.id) || s.paused) return;
     busy.add(s.id);
     try {
-      const feed = await fetchFeed(s.url);
+      const feed = await fetchFeed(s.url, s, s.cursor);
       const current = sources().find((x) => x.id === s.id);
-      if (current && !current.paused) save(feed, s.url, current.minutes, s.id);
+      if (current && !current.paused)
+        save(feed, s.url, current.minutes, s.id, current);
     } catch (e) {
-      db.prepare("UPDATE sources SET error=?,next=? WHERE id=?").run(
+      db.prepare(
+        "UPDATE sources SET failures=failures+1,attempted=?,error=?,next=? WHERE id=?",
+      ).run(
+        Date.now(),
         String(e).slice(0, 160),
-        Date.now() + 300000,
+        Date.now() + Math.min(3600000, 300000 * 2 ** s.failures),
         s.id,
       );
     } finally {
@@ -115,6 +183,9 @@ export function openStore(path: string, fetchFeed = collect) {
     save,
     check,
     configure,
+    group(id: number, category: string) {
+      db.prepare("UPDATE sources SET category=? WHERE id=?").run(category, id);
+    },
     mark,
     close: () => db.close(),
   };

@@ -1,3 +1,4 @@
+import { ranking } from "./ranking.ts";
 import { DatabaseSync } from "node:sqlite";
 import { collect, type Rule, checkRule } from "./feed.ts";
 export type Source = Rule & {
@@ -26,7 +27,11 @@ export type Article = {
   added: number;
   previous: string | null;
 };
-export function openStore(path: string, fetchFeed = collect) {
+export function openStore(
+  path: string,
+  fetchFeed = collect,
+  analyze?: Parameters<typeof ranking>[1],
+) {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY,url TEXT UNIQUE,name TEXT,minutes INTEGER,paused INTEGER DEFAULT 0,checked INTEGER,error TEXT DEFAULT '',next INTEGER);
@@ -53,12 +58,8 @@ export function openStore(path: string, fetchFeed = collect) {
     "CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY,article INTEGER,title TEXT,summary TEXT,changed INTEGER); CREATE INDEX IF NOT EXISTS article_history ON revisions(article,id)",
   );
   const sources = () => db.prepare("SELECT * FROM sources").all() as Source[];
-  const articles = () =>
-    db
-      .prepare(
-        "SELECT *, (SELECT title||char(10)||summary FROM revisions WHERE article=articles.id ORDER BY id DESC LIMIT 1) AS previous FROM articles ORDER BY added DESC,coalesce(published,0) DESC,id DESC LIMIT 500",
-      )
-      .all() as Article[];
+  const rank = ranking(db, analyze);
+  const articles = rank.list;
   const busy = new Set<number>();
   const insert = db.prepare(
     "INSERT INTO articles(source,uid,title,summary,address,published,seen,added) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source,uid) DO NOTHING",
@@ -88,14 +89,15 @@ export function openStore(path: string, fetchFeed = collect) {
         id &&
         db.prepare("SELECT cursor FROM sources WHERE id=?").get(id)?.cursor;
       const existing = db.prepare(
-        "SELECT id,title,summary FROM articles WHERE source=? AND uid=?",
+        "SELECT id,title,summary,address FROM articles WHERE source=? AND uid=?",
       );
       for (const item of feed.items.slice().reverse()) {
         const old = existing.get(key, item.uid);
         if (old) {
           if (
             (rule.mode !== "region" && old.title !== item.title) ||
-            old.summary !== item.summary
+            old.summary !== item.summary ||
+            old.address !== item.address
           ) {
             if (
               !sourcesHaveCursor &&
@@ -116,10 +118,17 @@ export function openStore(path: string, fetchFeed = collect) {
             db.prepare(
               "UPDATE articles SET title=?,summary=?,address=?,seen=0,added=? WHERE id=?",
             ).run(item.title, item.summary, item.address, now, old.id);
+            rank.track(
+              Number(old.id),
+              item.address,
+              rule.mode === "region",
+              true,
+              true,
+            );
           }
           continue;
         }
-        insert.run(
+        const inserted = insert.run(
           key,
           item.uid,
           item.title,
@@ -129,11 +138,19 @@ export function openStore(path: string, fetchFeed = collect) {
           id ? 0 : 1,
           now,
         );
+        if (inserted.changes)
+          rank.track(
+            Number(inserted.lastInsertRowid),
+            item.address,
+            rule.mode === "region",
+            !!id,
+          );
       }
       db.prepare(
         "UPDATE sources SET failures=0,attempted=?,cursor=?,checked=?,next=?,error='' WHERE id=?",
       ).run(now, feed.items[0].uid, now, now + minutes * 60000, key);
       db.exec("COMMIT");
+      return key;
     } catch (e) {
       db.exec("ROLLBACK");
       throw e;
@@ -173,11 +190,12 @@ export function openStore(path: string, fetchFeed = collect) {
   function mark(id: number, field: "seen" | "star", value: boolean) {
     db.prepare(
       field === "seen"
-        ? "UPDATE articles SET seen=? WHERE id=?"
-        : "UPDATE articles SET star=? WHERE id=?",
+        ? "UPDATE articles SET seen=? WHERE id IN (SELECT article FROM links WHERE key=(SELECT key FROM links WHERE article=?))"
+        : "UPDATE articles SET star=? WHERE id IN (SELECT article FROM links WHERE key=(SELECT key FROM links WHERE article=?))",
     ).run(+value, id);
   }
   return {
+    rank,
     sources,
     articles,
     save,

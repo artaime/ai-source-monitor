@@ -120,6 +120,7 @@ test("失败跨重启重试，超时需确认，幂等键保持不变，禁用�
   n.test();
   await n.work();
   assert.equal(n.view().logs[0].state, "等待重试");
+  assert.throws(() => n.test(), /已有测试通知/);
   f.at(cutoff + 61000);
   await f.start().work();
   const l = n.view().logs[0];
@@ -202,6 +203,7 @@ test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
   const l = n.view().logs[0];
   assert.equal(l.state, "失败");
   assert.equal(l.dingCode, 310000);
+  assert.equal(n.view().lastTest?.dingCode, 310000);
   assert.equal(
     calls[0].target.searchParams.get("sign"),
     "rtDCeGL9/r/GKD2T4abY/r0+YusC5dlqYHvvd86zsQ8=",
@@ -224,9 +226,11 @@ test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
   assert.doesNotMatch(calls[3].body, /摘要/);
   await n.configure(options);
   assert.equal(n.view().signed, false);
+  assert.equal(n.view().lastTest, undefined);
   n.test();
   await n.work();
   assert.equal(calls[4].target.search, "");
+  assert.equal(f.start().view().lastTest?.state, "已受理");
   assert.equal(JSON.parse(calls[4].body).kind, "测试");
   f.db.close();
 });

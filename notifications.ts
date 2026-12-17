@@ -104,6 +104,15 @@ export function notifications(
   db.prepare(
     "INSERT OR IGNORE INTO delivery_settings(id,url,time,level,daily,cursor,since) VALUES(1,'','08:30','重要',1,?,0)",
   ).run(cutoff(now(), "08:30"));
+  if (
+    !db
+      .prepare("PRAGMA table_info(delivery_settings)")
+      .all()
+      .some((c) => c.name === "testId")
+  )
+    db.exec("ALTER TABLE delivery_settings ADD COLUMN testId INTEGER");
+  db.exec(`CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.kind='测试'
+    BEGIN UPDATE delivery_settings SET testId=NEW.id; END;`);
   function settings() {
     return db.prepare("SELECT * FROM delivery_settings").get() as {
       url: string;
@@ -339,7 +348,7 @@ export function notifications(
       ).run(+changed, +(old.level !== o.level), +!o.daily);
     }
     db.prepare(
-      "UPDATE delivery_settings SET url=?,time=?,level=?,daily=?,since=?,secret=?,keyword=?",
+      "UPDATE delivery_settings SET url=?,time=?,level=?,daily=?,since=?,secret=?,keyword=?,testId=CASE WHEN ? THEN NULL ELSE testId END",
     ).run(
       url,
       o.time,
@@ -348,10 +357,27 @@ export function notifications(
       changed ? last : old.since,
       secret,
       keyword,
+      +(changed || secret !== old.secret || keyword !== old.keyword),
     );
+  }
+  function lastTest() {
+    return db
+      .prepare(
+        "SELECT state,updated,status,dingCode FROM deliveries JOIN delivery_settings ON deliveries.id=delivery_settings.testId",
+      )
+      .get() as
+      | {
+          state: string;
+          updated: number;
+          status: number | null;
+          dingCode: number | null;
+        }
+      | undefined;
   }
   function test() {
     if (!settings().url) throw Error("请先保存 Webhook 地址");
+    if (["待发送", "发送中", "等待重试"].includes(lastTest()?.state ?? ""))
+      throw Error("已有测试通知等待投递，请查看投递记录");
     enqueue("测试", 0);
   }
   function retry(id: number, confirmed: boolean) {
@@ -370,6 +396,7 @@ export function notifications(
     return {
       ding: !!url && isDingTalk(new URL(url)),
       signed: !!secret,
+      lastTest: lastTest(),
       keyword,
       channel: url ? new URL(url).origin : "",
       time,

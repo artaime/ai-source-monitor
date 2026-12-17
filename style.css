@@ -113,6 +113,7 @@ aside button {
 .subHead {
   color: #576e83;
   font-size: 13px;
+  font-weight: 600;
   padding-left: 8px;
 }
 .subHead > span {
@@ -122,6 +123,9 @@ aside button {
   width: auto;
   padding: 6px;
 }
+.subHead button[aria-pressed="true"] {
+  background: #e0eeef;
+}
 .subHead .mobileSubs {
   display: none;
 }
@@ -130,14 +134,14 @@ aside button {
   background: white;
   border-radius: 9px;
   padding: 0 9px;
-  margin: 4px 0 8px;
+  margin: 4px 0;
   color: #698094;
 }
 .subSearch input {
   border: 0;
   min-width: 0;
   font-size: 13px;
-  padding: 8px 4px;
+  padding: 6px 4px;
 }
 .subOptions {
   margin-bottom: 6px;
@@ -180,7 +184,6 @@ aside button {
   font-size: 13px;
   font-weight: 600;
   color: #536b80;
-  margin-top: 8px;
 }
 .subGroup[aria-expanded="false"] svg {
   transform: rotate(-90deg);
@@ -188,15 +191,6 @@ aside button {
 .subGroup small {
   font-weight: 400;
   font-size: 12px;
-}
-.subToggle {
-  flex: none;
-  align-self: flex-end;
-  width: auto;
-  margin: 0;
-  padding: 4px 8px;
-  font-size: 13px;
-  color: #087970;
 }
 @media (min-width: 681px) and (max-height: 510px) {
   .sidebar {
@@ -742,6 +736,7 @@ form .primary {
     margin: 0;
   }
   .subHead > span,
+  .subscriptions:not(.expanded) .subToggle,
   .subscriptions:not(.expanded) .subBody {
     display: none;
   }

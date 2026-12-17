@@ -92,6 +92,7 @@ export function Subscriptions({
   const closedGroups = filtering ? filteredClosed : collapsed;
   const shownGroups = [...new Set(visible.map((s) => s.category))];
   const allClosed = shownGroups.every((g) => closedGroups.includes(g));
+  const toggleLabel = allClosed ? "全部展开" : "全部折叠";
   function collapse(next: string[]) {
     if (filtering) setFilteredClosed(next);
     else save({ collapsed: next });
@@ -135,6 +136,16 @@ export function Subscriptions({
         >
           我的订阅 <ChevronDown />
         </button>
+        {grouped && shownGroups.length > 0 && (
+          <button
+            className="subToggle"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            onClick={() => collapse(allClosed ? [] : shownGroups)}
+          >
+            {allClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
+          </button>
+        )}
         <button
           aria-label="筛选和排序"
           title="筛选和排序"
@@ -200,15 +211,6 @@ export function Subscriptions({
               <option value="recent">最近检查</option>
             </select>
           </div>
-        )}
-        {grouped && shownGroups.length > 0 && (
-          <button
-            className="subToggle"
-            onClick={() => collapse(allClosed ? [] : shownGroups)}
-          >
-            {allClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
-            {allClosed ? "全部展开" : "全部折叠"}
-          </button>
         )}
         <div className="subList">
           {groups.map((group) => {

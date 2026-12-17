@@ -31,6 +31,18 @@ try {
     await page.getByLabel("接收地址").fill("https://127.0.0.1/test");
     await click("保存通知设置");
     await page.getByText(/请使用有效的公网/).waitFor();
+    await page
+      .getByLabel("接收地址")
+      .fill("https://oapi.dingtalk.com/robot/send?access_token=mock");
+    await page.getByLabel("加签密钥").fill("SECmock");
+    await page.getByLabel("自定义关键词").fill("科技观察");
+    await click("保存通知设置");
+    await page.getByText("通知设置已保存").waitFor();
+    await page.getByText("Webhook · 钉钉群机器人").waitFor();
+    assert.equal(await page.getByLabel("加签密钥", { exact: true }).inputValue(), "");
+    await page.getByLabel(/移除渠道/).check();
+    await click("保存通知设置");
+    await page.getByText("Webhook · 未配置").waitFor();
     await click("投递记录");
     await page.getByText("暂无投递记录").waitFor();
     await click("情报中心");

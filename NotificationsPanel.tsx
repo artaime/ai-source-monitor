@@ -16,6 +16,8 @@ export function Notifications({
   post: (action: string, body: object) => Promise<Data>;
 }) {
   const [data, set] = useState<Data>(),
+    [draftDing, detect] = useState<boolean>(),
+    [revision, saved] = useState(0),
     [tab, choose] = useState("每日简报"),
     [message, tell] = useState(""),
     [busy, lock] = useState(false);
@@ -43,6 +45,10 @@ export function Notifications({
     tell("");
     try {
       set(await post(action, body));
+      if (action === "notifications") {
+        detect(undefined);
+        saved((n) => n + 1);
+      }
       tell(action === "notifications" ? "通知设置已保存" : "请查看投递记录");
       if (action !== "notifications") choose("投递记录");
     } catch (e) {
@@ -61,6 +67,7 @@ export function Notifications({
             className={tab === t ? "chosen" : ""}
             onClick={() => {
               choose(t);
+              if (t !== tab) detect(undefined);
               tell("");
             }}
           >
@@ -104,7 +111,7 @@ export function Notifications({
         </>
       )}
       {data && tab === "通知设置" && (
-        <div className="noticeCard" key={data.channel}>
+        <div className="noticeCard" key={revision}>
           <h3>每日简报</h3>
           <label>
             生成时间（北京时间）
@@ -116,10 +123,12 @@ export function Notifications({
               required
             />
           </label>
-          <h3>Webhook · {data.channel || "未配置"}</h3>
+          <h3>
+            Webhook · {data.ding ? "钉钉群机器人" : data.channel || "未配置"}
+          </h3>
           <p>
-            地址仅保存在本机数据库。仅向已配置渠道发送新消息，请使用可信的公网
-            HTTPS 接收端。
+            支持通用 HTTPS
+            和钉钉群机器人。粘贴钉钉地址后可设置加签和关键词。地址与密钥仅保存在本机数据库。
           </p>
           <form
             id="delivery"
@@ -130,6 +139,9 @@ export function Notifications({
                 time: f.get("time"),
                 level: f.get("level"),
                 url: f.get("url"),
+                secret: f.get("secret") ?? "",
+                keyword: f.get("keyword") ?? "",
+                unsigned: f.has("unsigned"),
                 daily: f.has("daily"),
                 clear: f.has("clear"),
               });
@@ -139,11 +151,53 @@ export function Notifications({
               接收地址
               <input
                 name="url"
+                onChange={(e) => {
+                  const value = e.target.value.trim();
+                  detect(
+                    value
+                      ? value.startsWith("https://oapi.dingtalk.com/")
+                      : undefined,
+                  );
+                }}
                 type="password"
                 autoComplete="new-password"
                 placeholder={data.channel ? "留空保留当前地址" : "https://…"}
               />
             </label>
+            {(draftDing ?? data.ding) && (
+              <>
+                <p>
+                  钉钉群机器人 ·
+                  请按机器人安全设置填写。更换机器人时需重新填写加签密钥。
+                </p>
+                <label>
+                  加签密钥
+                  <input
+                    name="secret"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder={
+                      data.signed ? "已保存，留空保留原密钥" : "SEC…（可选）"
+                    }
+                  />
+                </label>
+                {data.signed && (
+                  <label>
+                    <input type="checkbox" name="unsigned" />
+                    清除加签密钥
+                  </label>
+                )}
+                <label>
+                  自定义关键词
+                  <input
+                    name="keyword"
+                    defaultValue={data.keyword}
+                    maxLength={80}
+                    placeholder="可选，包含在每条消息中"
+                  />
+                </label>
+              </>
+            )}
             <label>
               即时提醒
               <select name="level" defaultValue={data.level}>
@@ -193,6 +247,7 @@ export function Notifications({
               </span>
               <span>
                 {l.state} {l.status ? "HTTP " + l.status : ""}{" "}
+                {!!l.dingCode && "钉钉错误码 " + l.dingCode}
                 {l.state === "等待重试" && stamp(l.due)}
               </span>
               {["失败", "等待重试", "结果未知"].includes(l.state) && (

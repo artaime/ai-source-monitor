@@ -73,6 +73,9 @@ export function openStore(
     (scope, pref) => rank.preference(scope, pref),
   );
   const rank = ranking(db, analyze);
+  db.exec(`CREATE TABLE IF NOT EXISTS skipped_items(source INTEGER,uid TEXT,PRIMARY KEY(source,uid)) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS forget_skipped AFTER DELETE ON sources BEGIN
+    DELETE FROM skipped_items WHERE source=old.id; END;`);
   const articles = rank.list;
   const busy = new Set<number>();
   const insert = db.prepare(
@@ -86,7 +89,14 @@ export function openStore(
     rule: Rule = checkRule(),
     category = "",
     baseline = false,
+    initialLimit = 5,
   ) {
+    if (
+      !Number.isInteger(initialLimit) ||
+      initialLimit < 1 ||
+      initialLimit > 30
+    )
+      throw Error("首次收录数量应为 1 至 30 条");
     const now = Date.now();
     db.exec("SAVEPOINT save_feed");
     try {
@@ -106,7 +116,26 @@ export function openStore(
       const existing = db.prepare(
         "SELECT id,title,summary,address FROM articles WHERE source=? AND uid=?",
       );
-      for (const item of feed.items.slice().reverse()) {
+      let items = feed.items;
+      if (baseline)
+        db.prepare("DELETE FROM skipped_items WHERE source=?").run(key);
+      if (id === undefined) {
+        const ordered = [...new Map(items.map((a) => [a.uid, a])).values()];
+        if (rule.mode === "auto" && ordered.every((a) => a.published != null))
+          ordered.sort((a, b) => b.published! - a.published!);
+        items = ordered.slice(0, initialLimit);
+        const skip = db.prepare("INSERT INTO skipped_items VALUES(?,?)");
+        for (const a of ordered.slice(initialLimit)) skip.run(key, a.uid);
+      } else {
+        const skipped = new Set(
+          db
+            .prepare("SELECT uid FROM skipped_items WHERE source=?")
+            .all(key)
+            .map((r) => r.uid),
+        );
+        if (skipped.size) items = items.filter((a) => !skipped.has(a.uid));
+      }
+      for (const item of items.slice().reverse()) {
         const old = existing.get(key, item.uid);
         if (old) {
           if (

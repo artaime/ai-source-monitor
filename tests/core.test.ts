@@ -19,7 +19,7 @@ test("订阅基线、增量、重复、失败和暂停", async () => {
       url,
     );
   const db = openStore(":memory:", async () => feed());
-  db.save(feed(), url, 30);
+  db.save(feed(), url, 30, undefined, undefined, "", false, 10);
   assert.equal(db.articles().length, 10);
   assert.ok(db.articles().every((a) => a.seen));
   const [s] = db.sources();

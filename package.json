@@ -7,6 +7,9 @@
     "doc": "docs"
   },
   "scripts": {
+    "backup": "node --env-file-if-exists=.env ops.ts backup",
+    "restore": "node --env-file-if-exists=.env ops.ts restore",
+    "report": "node --env-file-if-exists=.env ops.ts report",
     "test": "node --test tests/*.test.ts",
     "build": "tsc --noEmit && vite build",
     "start": "node --env-file-if-exists=.env server.ts"

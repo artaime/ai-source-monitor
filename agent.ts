@@ -46,11 +46,7 @@ export async function discoverModels(env = process.env, request = fetch) {
       tools: typeof m.tool_call === "boolean" ? m.tool_call : null,
     }));
 }
-export function assistant(
-  sources: Source[],
-  articles: Article[],
-  env = process.env,
-) {
+export function modelClient(env = process.env) {
   const id = env.ZLHUB_MODEL!;
   const model: Model<Api> = {
     ...route(env.ZLHUB_BASE_URL!, id),
@@ -85,6 +81,14 @@ export function assistant(
       },
     }),
   );
+  return { models, model };
+}
+export function assistant(
+  sources: Source[],
+  articles: Article[],
+  env = process.env,
+) {
+  const { models, model } = modelClient(env);
   const tools: AgentTool<any>[] = [
     {
       name: "list_sources",

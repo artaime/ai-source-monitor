@@ -19,13 +19,22 @@ app.addHook("onRequest", async (req, res) => {
 });
 app.register(files, { root: import.meta.dirname + "/dist" });
 app.get("/api/data", () => ({
-  sources: db.sources(),
+  sources: db.sources(true),
   articles: db.articles(),
   settings: db.rank.settings(),
   configured,
 }));
+const running = new Map<string, ReturnType<typeof assistant>>();
+app.get("/api/sessions", () => db.manage.sessions());
 let supportsTools: boolean | null | undefined;
 type Input = {
+  session: string;
+  token: string;
+  phrase: string;
+  op: import("./management.ts").Operation;
+  page: string;
+  source: number;
+  article: number;
   scope: string;
   focus: string;
   must: string;
@@ -50,6 +59,31 @@ app.post<{ Body: Input; Params: { action: string } }>(
       .trim()
       .slice(0, 40);
     const action = req.params.action;
+    const session = req.body.session ?? "page";
+    if (typeof session !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(session))
+      return res.code(400).send({ message: "会话无效" });
+    try {
+      if (action === "history") return db.manage.history(session);
+      if (action === "diagnose") return db.manage.diagnose(id);
+      if (action === "propose")
+        return db.manage.propose(id, req.body.op, session, minutes);
+      if (action === "decide") {
+        if (typeof value !== "boolean") throw Error("确认状态无效");
+        db.manage.decide(req.body.token, session, value, req.body.phrase);
+        return { ok: true };
+      }
+      if (action === "steer") {
+        const agent = running.get(session);
+        if (!agent || !text?.trim()) throw Error("会话不在执行中");
+        agent.steer({ role: "user", content: text, timestamp: Date.now() });
+        db.manage.append(session, text);
+        return { ok: true };
+      }
+    } catch (e) {
+      return res
+        .code(409)
+        .send({ message: e instanceof Error ? e.message : "操作失败" });
+    }
     const pref = {
       focus: String(req.body.focus ?? "").slice(0, 1500),
       must: String(req.body.must ?? "").slice(0, 500),
@@ -129,6 +163,18 @@ app.post<{ Body: Input; Params: { action: string } }>(
             )
         )
           throw Error("已订阅此来源");
+        if (
+          db
+            .sources(true)
+            .some(
+              (s) =>
+                s.removed &&
+                s.url === address &&
+                s.mode === rule.mode &&
+                s.selector === rule.selector,
+            )
+        )
+          throw Error("此来源已移除，请在消息源的「已移除」列表中恢复订阅");
         const feed = await collect(address, rule);
         if (action === "preview")
           return { ...feed, items: feed.items.slice(0, 3) };
@@ -163,14 +209,43 @@ app.post<{ Body: Input; Params: { action: string } }>(
         return res
           .code(400)
           .send({ message: "当前模型不支持工具调用，请更换模型" });
-      const agent = assistant(db.sources(), db.articles());
+      if (running.has(session))
+        return res.code(409).send({ message: "会话正在执行" });
+      const history = db.manage.history(session);
+      const all = db.sources(true);
+      const article = db.articles().find((a) => a.id === req.body.article);
+      const context = {
+        page: req.body.page,
+        source: all.find((s) => s.id === req.body.source)?.id,
+        article: article && { title: article.title, source: article.source },
+        group: category,
+      };
+      const agent = assistant(all, db.articles(), process.env, {
+        manage: db.manage,
+        session,
+        page: JSON.stringify(context),
+        history: JSON.stringify({
+          turns: history.turns.slice(-5),
+          actions: history.actions
+            .slice(0, 4)
+            .map(({ label, id, status }) => ({ label, id, status })),
+        }).slice(-6000),
+      });
+      running.set(session, agent);
+      const turn = db.manage.begin(session, text);
+      let answer = "",
+        status = "完成";
+
       res.hijack();
       res.raw.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
       });
-      const send = (data: object) =>
-        res.raw.write("data: " + JSON.stringify(data) + "\n\n");
+      const send = (data: { delta?: string; url?: string; tool?: string }) => {
+        answer += data.delta ?? "";
+        if (!res.raw.destroyed)
+          res.raw.write("data: " + JSON.stringify(data) + "\n\n");
+      };
       let turns = 0;
       const timer = setTimeout(() => agent.abort(), 90000);
       res.raw.on("close", () => agent.abort());
@@ -195,11 +270,16 @@ app.post<{ Body: Input; Params: { action: string } }>(
         if (
           last?.role === "assistant" &&
           (last.stopReason === "error" || last.stopReason === "aborted")
-        )
-          send({ delta: "\n调用未完成，请核对模型、权限与网络。" });
+        ) {
+          status = last.stopReason === "aborted" ? "已停止" : "失败";
+          send({ delta: "\n" + status });
+        }
       } catch {
+        status = "失败";
         send({ delta: "模型调用失败" });
       } finally {
+        running.delete(session);
+        db.manage.finish(turn, answer, status);
         clearTimeout(timer);
         res.raw.end();
       }

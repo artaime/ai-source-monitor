@@ -75,6 +75,7 @@ export function management(
  CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,session TEXT,question TEXT,answer TEXT,status TEXT,created INTEGER);
  UPDATE chat SET status='中断' WHERE status='执行中';
  CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY,source INTEGER,at INTEGER,error TEXT,count INTEGER);
+ CREATE INDEX IF NOT EXISTS checks_source_at ON checks(source,at);
  `);
   function stamp(id: number) {
     return db.prepare("SELECT stamp FROM source_versions WHERE id=?").get(id)
@@ -88,8 +89,8 @@ export function management(
       count,
     );
     db.prepare(
-      "DELETE FROM checks WHERE source=? AND id NOT IN (SELECT id FROM checks WHERE source=? ORDER BY id DESC LIMIT 20)",
-    ).run(id, id);
+      "DELETE FROM checks WHERE source=? AND at<? AND id NOT IN (SELECT id FROM checks WHERE source=? ORDER BY id DESC LIMIT 20)",
+    ).run(id, Date.now() - 8 * 86400000, id);
   }
   function diagnose(id: number) {
     const source = db

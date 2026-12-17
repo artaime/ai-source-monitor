@@ -18,9 +18,11 @@ export function Notifications({
   const [data, set] = useState<Data>(),
     [draftDing, detect] = useState<boolean>(),
     [revision, saved] = useState(0),
+    [editing, edit] = useState(false),
     [tab, choose] = useState("每日简报"),
     [message, tell] = useState(""),
-    [busy, lock] = useState(false);
+    [pending, lock] = useState("");
+  const busy = !!pending;
   useEffect(() => {
     let live = true;
     async function load() {
@@ -41,20 +43,27 @@ export function Notifications({
     };
   }, []);
   async function act(action: string, body: object) {
-    lock(true);
+    lock(action);
     tell("");
     try {
       set(await post(action, body));
       if (action === "notifications") {
         detect(undefined);
+        edit(false);
         saved((n) => n + 1);
       }
-      tell(action === "notifications" ? "通知设置已保存" : "请查看投递记录");
-      if (action !== "notifications") choose("投递记录");
+      tell(
+        action === "notifications"
+          ? "通知设置已保存"
+          : action === "testHook"
+            ? ""
+            : "请查看投递记录",
+      );
+      if (action === "retryHook") choose("投递记录");
     } catch (e) {
       tell((e as Error).message);
     } finally {
-      lock(false);
+      lock("");
     }
   }
   return (
@@ -67,7 +76,10 @@ export function Notifications({
             className={tab === t ? "chosen" : ""}
             onClick={() => {
               choose(t);
-              if (t !== tab) detect(undefined);
+              if (t !== tab) {
+                detect(undefined);
+                edit(false);
+              }
               tell("");
             }}
           >
@@ -110,7 +122,97 @@ export function Notifications({
           ))}
         </>
       )}
-      {data && tab === "通知设置" && (
+      {data?.channel && tab === "通知设置" && !editing && (
+        <div className="noticeCard">
+          <div className="heading">
+            <h3>{data.ding ? "钉钉群机器人" : data.channel}</h3>
+            <button
+              className="primary"
+              disabled={
+                busy ||
+                ["待发送", "发送中", "等待重试"].includes(
+                  data.lastTest?.state ?? "",
+                )
+              }
+              onClick={() => void act("testHook", {})}
+            >
+              {pending === "testHook" ? "正在测试…" : "测试通知"}
+            </button>
+          </div>
+          <p>
+            已保存 {data.signed && " · 已加签"}{" "}
+            {data.keyword && " · 关键词 " + data.keyword}
+          </p>
+          <p>
+            即时提醒 · {data.level === "精选" ? "重要和精选" : data.level}
+            　每日简报 · 北京时间 {data.time}{" "}
+            {data.daily ? "推送" : "仅本地生成"}
+          </p>
+          <p>
+            点击测试通知会向{data.ding ? "钉钉群" : "当前渠道"}
+            发送一条测试消息。
+          </p>
+          <div role="status">
+            {pending === "testHook" ? (
+              "正在发送，请稍候…"
+            ) : data.lastTest ? (
+              <>
+                {stamp(data.lastTest.updated)} ·{" "}
+                {data.lastTest.state === "已受理"
+                  ? data.ding
+                    ? "钉钉已受理，请在群内确认收到消息"
+                    : "接收端已受理"
+                  : data.lastTest.state === "结果未知"
+                    ? "结果未知，请先检查接收端再重试"
+                    : "测试" + data.lastTest.state}
+                {!!data.lastTest.dingCode
+                  ? " · 钉钉错误码 " + data.lastTest.dingCode
+                  : data.lastTest.status
+                    ? " · HTTP " + data.lastTest.status
+                    : ""}
+              </>
+            ) : (
+              "暂无测试记录"
+            )}
+          </div>
+          <button
+            onClick={() => {
+              edit(true);
+              tell("");
+            }}
+            disabled={busy}
+          >
+            编辑通知设置
+          </button>
+          <button
+            onClick={() => {
+              choose("投递记录");
+              tell("");
+            }}
+          >
+            查看投递记录
+          </button>
+          <button
+            disabled={busy}
+            onClick={() => {
+              if (
+                confirm(
+                  "移除已保存的通知渠道并取消待投递任务？本地简报会保留。",
+                )
+              )
+                void act("notifications", {
+                  time: data.time,
+                  level: data.level,
+                  daily: data.daily,
+                  clear: true,
+                });
+            }}
+          >
+            移除渠道
+          </button>
+        </div>
+      )}
+      {data && tab === "通知设置" && (!data.channel || editing) && (
         <div className="noticeCard" key={revision}>
           <h3>每日简报</h3>
           <label>
@@ -143,7 +245,6 @@ export function Notifications({
                 keyword: f.get("keyword") ?? "",
                 unsigned: f.has("unsigned"),
                 daily: f.has("daily"),
-                clear: f.has("clear"),
               });
             }}
           >
@@ -210,22 +311,22 @@ export function Notifications({
               <input type="checkbox" name="daily" defaultChecked={data.daily} />
               推送每日简报
             </label>
-            {data.channel && (
-              <label>
-                <input type="checkbox" name="clear" />
-                移除渠道并取消待投递任务
-              </label>
-            )}
             <button disabled={busy} className="primary">
               保存通知设置
             </button>
-            <button
-              type="button"
-              disabled={busy || !data.channel}
-              onClick={() => void act("testHook", {})}
-            >
-              测试已保存渠道
-            </button>
+            {editing && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  edit(false);
+                  detect(undefined);
+                  tell("");
+                }}
+              >
+                取消编辑
+              </button>
+            )}
           </form>
         </div>
       )}

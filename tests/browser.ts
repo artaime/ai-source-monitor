@@ -38,10 +38,28 @@ try {
     await page.getByLabel("自定义关键词").fill("科技观察");
     await click("保存通知设置");
     await page.getByText("通知设置已保存").waitFor();
-    await page.getByText("Webhook · 钉钉群机器人").waitFor();
-    assert.equal(await page.getByLabel("加签密钥", { exact: true }).inputValue(), "");
-    await page.getByLabel(/移除渠道/).check();
-    await click("保存通知设置");
+    await page.getByRole("heading", { name: "钉钉群机器人" }).waitFor();
+    const current = await (
+      await page.request.get("http://127.0.0.1:4618/api/notifications")
+    ).json();
+    await page.route("**/api/testHook", (route) =>
+      route.fulfill({
+        json: {
+          ...current,
+          lastTest: { state: "已受理", status: 200, updated: Date.now() },
+        },
+      }),
+    );
+    await click("测试通知");
+    await page.getByText(/钉钉已受理/).waitFor();
+    await click("编辑通知设置");
+    assert.equal(
+      await page.getByLabel("加签密钥", { exact: true }).inputValue(),
+      "",
+    );
+    await click("取消编辑");
+    page.once("dialog", (dialog) => dialog.accept());
+    await click("移除渠道");
     await page.getByText("Webhook · 未配置").waitFor();
     await click("投递记录");
     await page.getByText("暂无投递记录").waitFor();

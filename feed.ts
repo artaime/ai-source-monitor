@@ -1,3 +1,4 @@
+import { load } from "cheerio";
 import { lookup } from "node:dns/promises";
 import { get } from "node:https";
 import { get as http } from "node:http";
@@ -98,7 +99,7 @@ export function parse(xml: string, url: string) {
           row.summary ??
           row.content?.["#text"] ??
           row.content,
-      ).slice(0, 650),
+      ).slice(0, 16000),
       published: stamp || null,
     };
   });
@@ -108,12 +109,127 @@ export function parse(xml: string, url: string) {
     items,
   };
 }
-export async function collect(url: string) {
-  const u = new URL(url);
+
+export type Feed = ReturnType<typeof parse>;
+export type Rule = {
+  mode: "auto" | "list" | "region" | "commits";
+  selector: string;
+};
+export function checkRule(mode = "auto", selector = ""): Rule {
+  if (mode === "auto") return { mode, selector: "" };
+  if (mode !== "list" && mode !== "region" && mode !== "commits")
+    throw Error("未知采集方式");
+  selector = selector.trim();
+  if (!selector || selector.length > 250)
+    throw Error("请填写分支或 CSS 选择器（最多 250 字符）");
+  return { mode, selector };
+}
+
+export async function collect(
+  url: string,
+  rule: Rule = checkRule(),
+  last = "",
+  read = download,
+): Promise<Feed> {
+  const u = web(new URL(url));
+  if (rule.mode === "commits") {
+    const repo = u.pathname.match(/^\/([\w.-]+\/[\w.-]+)(?:\/.*)?$/)?.[1];
+    if (u.hostname !== "github.com" || !repo)
+      throw Error("请输入 GitHub 仓库地址");
+    const items: Feed["items"] = [];
+    for (let page = 1; page <= 5; page++) {
+      const query = new URLSearchParams({
+        sha: rule.selector,
+        per_page: "50",
+        page: String(page),
+      });
+      const rows = JSON.parse(
+        await read(
+          "https://api.github.com/repos/" + repo + "/commits?" + query,
+        ),
+      );
+      if (!Array.isArray(rows) || !rows.length) break;
+      for (const row of rows) {
+        const [title, ...body] = row.commit.message.split("\n");
+        items.push({
+          title,
+          summary: body.join("\n").trim().slice(0, 4000),
+          uid: row.sha,
+          address: web(new URL(row.html_url)).href,
+          published: Date.parse(row.commit.committer.date) || null,
+        });
+      }
+      if (!last || items.some((a) => a.uid === last))
+        return { name: repo + " · " + rule.selector, items };
+      if (rows.length < 50) break;
+    }
+    throw Error(
+      last
+        ? "未找到上次提交，可能存在分页断档或分支历史变化"
+        : "分支未返回提交",
+    );
+  }
   if (
+    rule.mode === "auto" &&
     u.hostname === "github.com" &&
     /^\/[\w.-]+\/[\w.-]+\/releases\/?$/.test(u.pathname)
   )
     u.pathname = u.pathname.replace(/\/?$/, ".atom");
-  return parse(await download(u.href), u.href);
+  const raw = await read(u.href);
+  if (
+    rule.mode === "auto" &&
+    !/<(?:!doctype\s+html|html[\s>])/i.test(raw.slice(0, 1500))
+  )
+    return parse(raw, u.href);
+  const $ = load(raw);
+  if (rule.mode === "auto") {
+    const href = $(
+      'link[rel~="alternate"][type="application/rss+xml"],link[rel~="alternate"][type="application/atom+xml"]',
+    )
+      .first()
+      .attr("href");
+    if (!href) throw Error("未找到 RSS 或 Atom，请改用静态列表或区域监控");
+    const feedUrl = web(new URL(href, u)).href;
+    return parse(await read(feedUrl), feedUrl);
+  }
+  $("script,style,noscript,template").remove();
+  const nodes = $(rule.selector);
+  const name = $("title").first().text().trim() || u.hostname;
+  if (!nodes.length) throw Error("选择器未匹配，页面可能已改版或需要动态加载");
+  if (rule.mode === "region") {
+    if (nodes.length !== 1) throw Error("区域监控需要准确匹配一个元素");
+    nodes.find("td,th").append(" | ");
+    nodes.find("tr,p,li,br,div").append("\n");
+    const summary = nodes
+      .text()
+      .split(/\n/)
+      .map((l) => l.replace(/\s+/g, " ").trim())
+      .filter(Boolean)
+      .join("\n");
+    if (!summary.replace(/[|\s]/g, "") || summary.length > 16000)
+      throw Error("区域空白或过大，请缩小监控范围");
+    return {
+      name,
+      items: [
+        { uid: "region", title: name, address: url, summary, published: null },
+      ],
+    };
+  }
+  const items = new Map<string, Feed["items"][number]>();
+  for (const node of nodes.toArray()) {
+    const link = $(node).is("a") ? $(node) : $(node).find("a[href]").first();
+    const title = link.text().replace(/\s+/g, " ").trim(),
+      href = link.attr("href");
+    if (!title || !href || href.startsWith("#")) continue;
+    const address = web(new URL(href, u)).href;
+    items.set(address, {
+      uid: address,
+      title,
+      address,
+      summary: "",
+      published: null,
+    });
+  }
+  if (!items.size) throw Error("没有提取到带标题的链接");
+  return { name, items: [...items.values()] };
 }

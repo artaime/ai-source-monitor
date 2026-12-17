@@ -54,6 +54,12 @@ function App() {
   const [url, input] = useState<string | null>(null),
     [preview, show] = useState<{ name: string; items: Article[] }>(),
     [minutes, period] = useState(30);
+  const [mode, setMode] = useState("auto"),
+    [selector, setSelector] = useState(""),
+    [category, setCategory] = useState(""),
+    [group, setGroup] = useState("");
+  const groups = [...new Set(sources.map((s) => s.category).filter(Boolean))];
+  const inGroup = (s: Source) => !group || s.category === group;
   const [busy, wait] = useState(false),
     [error, warn] = useState(""),
     [panel, open] = useState(false),
@@ -71,6 +77,7 @@ function App() {
   }, []);
   function navigate(p: string, id = 0) {
     go(p);
+    setGroup("");
     select(id);
     toggle(false);
     search("");
@@ -78,6 +85,9 @@ function App() {
   }
   function edit(s: string | null) {
     input(s);
+    setMode("auto");
+    setSelector("");
+    setCategory(group);
     show(undefined);
     warn("");
   }
@@ -104,6 +114,7 @@ function App() {
   const rows = articles.filter(
     (a) =>
       (!filter || a.source === filter) &&
+      (!group || sources.some((s) => s.id === a.source && inGroup(s))) &&
       (!unread || !a.seen) &&
       (page !== "收藏夹" || a.star) &&
       matches(a.title + " " + a.summary),
@@ -179,20 +190,67 @@ function App() {
         </header>
         <section>
           <h1>{title}</h1>
+          {!filter && groups.length > 0 && (
+            <select
+              aria-label="按分组筛选"
+              value={group}
+              onChange={(e) => setGroup(e.target.value)}
+            >
+              <option value="">全部分组</option>
+              {groups.map((g) => (
+                <option key={g}>{g}</option>
+              ))}
+            </select>
+          )}
+          <datalist id="groups">
+            {groups.map((g) => (
+              <option key={g} value={g} />
+            ))}
+          </datalist>
           {error && url === null && <p role="alert">{error}</p>}
           {page === "消息源" ? (
             sources
-              .filter((s) => matches(s.name + s.url))
+              .filter((s) => inGroup(s) && matches(s.name + s.url))
               .map((s) => (
                 <article key={s.id}>
                   <b>{s.name}</b>
                   <p>{s.url}</p>
                   <small>
-                    {s.paused
-                      ? "已暂停"
-                      : s.error || "上次成功 " + date(s.checked)}
+                    {
+                      {
+                        auto: "自动订阅",
+                        region: "区域监控",
+                        list: "静态列表",
+                        commits: "分支提交",
+                      }[s.mode]
+                    }{" "}
+                    {s.selector} · {s.category || "未分组"}
                   </small>
+                  <p>
+                    {s.paused ? "已暂停" : "下次检查 " + date(s.next)} ·
+                    最近成功 {date(s.checked)}
+                    {s.attempted ? " · 最近尝试 " + date(s.attempted) : ""}
+                  </p>
+                  {s.error && (
+                    <p role="alert">
+                      连续失败 {s.failures} 次 · {s.error}
+                    </p>
+                  )}
                   <footer>
+                    <button
+                      onClick={() => {
+                        const name = window.prompt(
+                          "分组名称（留空取消分组）",
+                          s.category,
+                        );
+                        if (name !== null) {
+                          setGroup("");
+                          void run("group", { id: s.id, category: name });
+                        }
+                      }}
+                    >
+                      调整分组
+                    </button>
                     <select
                       aria-label="检查周期"
                       value={s.minutes}
@@ -257,7 +315,11 @@ function App() {
                   <div className="meta">
                     <Radio />
                     {sources.find((s) => s.id === a.source)?.name}
-                    <small>{date(a.published || a.added)}</small>
+                    <small>
+                      {a.previous
+                        ? "修订于 " + date(a.added)
+                        : date(a.published || a.added)}
+                    </small>
                   </div>
                   <button
                     className="headline"
@@ -269,7 +331,16 @@ function App() {
                     {!a.seen && <i />}
                     {a.title}
                   </button>
-                  <p className={expanded === a.id ? "" : "clip"}>{a.summary}</p>
+                  {expanded === a.id && a.previous && (
+                    <div className="before">
+                      <b>上次内容</b>
+                      <p>{a.previous}</p>
+                      <b>本次内容</b>
+                    </div>
+                  )}
+                  <p className={expanded === a.id ? "full" : "clip"}>
+                    {a.summary}
+                  </p>
                   <footer>
                     <a target="_blank" rel="noreferrer" href={a.address}>
                       阅读原文
@@ -299,7 +370,7 @@ function App() {
                 <Radar size={100} />
               </div>
               <h2>关注第一个消息源</h2>
-              <p>粘贴 RSS、Atom 或 GitHub Releases 地址，预览最近的更新。</p>
+              <p>粘贴博客、RSS 或 GitHub 地址，也可以监控网页中的价格表。</p>
               <button className="primary" onClick={() => edit("")}>
                 <Plus />
                 添加来源
@@ -323,7 +394,13 @@ function App() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void run(preview ? "add" : "preview", { url, minutes });
+              void run(preview ? "add" : "preview", {
+                url,
+                minutes,
+                mode,
+                selector,
+                category,
+              });
             }}
           >
             <button
@@ -342,14 +419,78 @@ function App() {
               placeholder="https://…"
               disabled={busy}
               value={url}
-              onChange={(e) => edit(e.target.value)}
+              onChange={(e) => {
+                input(e.target.value);
+                show(undefined);
+                warn("");
+              }}
             />
+            <label>
+              采集方式
+              <select
+                aria-label="采集方式"
+                disabled={busy}
+                value={mode}
+                onChange={(e) => {
+                  setMode(e.target.value);
+                  setSelector("");
+                  show(undefined);
+                  warn("");
+                }}
+              >
+                <option value="auto">自动发现 RSS / Atom / Releases</option>
+                <option value="commits">GitHub 分支提交</option>
+                <option value="list">静态文章列表</option>
+                <option value="region">网页区域变化</option>
+              </select>
+            </label>
+            {mode !== "auto" && (
+              <>
+                <p>
+                  {mode === "commits"
+                    ? "填写分支名，地址使用 GitHub 仓库首页。"
+                    : mode === "region"
+                      ? "用 CSS 选择器指定唯一的监控区域。"
+                      : "用 CSS 选择器选取文章链接或每一行的容器。"}
+                </p>
+                <input
+                  required
+                  disabled={busy}
+                  aria-label="提取规则"
+                  placeholder={
+                    mode === "commits"
+                      ? "main"
+                      : mode === "region"
+                        ? "#pricing table"
+                        : "article h2 a"
+                  }
+                  value={selector}
+                  onChange={(e) => {
+                    setSelector(e.target.value);
+                    show(undefined);
+                    warn("");
+                  }}
+                />
+              </>
+            )}
             {preview && (
               <>
                 <h3>{preview.name}</h3>
                 {preview.items.map((a) => (
-                  <p key={a.address}>{a.title}</p>
+                  <div key={a.address}>
+                    <a href={a.address} target="_blank" rel="noreferrer">
+                      {a.title} ↗
+                    </a>
+                    {mode === "region" && <p className="full">{a.summary}</p>}
+                  </div>
                 ))}
+                <input
+                  list="groups"
+                  maxLength={40}
+                  placeholder="分组（可选）"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                />
                 <label>
                   检查周期
                   <select
@@ -392,6 +533,29 @@ function Assist({
     [answer, append] = useState(""),
     [job, setJob] = useState<AbortController>(),
     [proposal, suggest] = useState("");
+  const [status, setStatus] = useState("");
+  async function inspect() {
+    setStatus("查询中…");
+    try {
+      const r = await post("models", {});
+      setStatus(
+        r.id +
+          " · " +
+          (r.found
+            ? r.tools === null
+              ? "工具能力未标明"
+              : r.tools
+                ? "支持工具调用"
+                : "不支持工具调用"
+            : "目录中未找到") +
+          " · 共 " +
+          r.total +
+          " 个模型",
+      );
+    } catch (e) {
+      setStatus(String(e));
+    }
+  }
   async function ask() {
     const ctrl = new AbortController();
     setJob(ctrl);
@@ -404,7 +568,10 @@ function Assist({
         body: JSON.stringify({ text: q }),
         signal: ctrl.signal,
       });
-      if (!r.ok) throw Error();
+      if (!r.ok) {
+        append((await r.json()).message);
+        return;
+      }
       let buffer = "";
       const reader = r.body!.pipeThrough(new TextDecoderStream()).getReader();
       while (true) {
@@ -442,6 +609,10 @@ function Assist({
       {configured ? (
         <>
           <p>查询订阅状态、检索文章，或提供地址准备订阅。</p>
+          <button disabled={status === "查询中…"} onClick={inspect}>
+            检查模型能力
+          </button>
+          <small role="status">{status}</small>
           <textarea
             value={q}
             onChange={(e) => type(e.target.value)}

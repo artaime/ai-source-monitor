@@ -313,3 +313,24 @@ form .primary {
     padding: 2vh 0;
   }
 }
+
+.full,
+.before p {
+  white-space: pre-wrap;
+}
+.before p {
+  background: #f2f6fa;
+  padding: 12px;
+}
+form select {
+  max-width: 70%;
+}
+form label {
+  margin: 16px 0;
+}
+form a {
+  overflow-wrap: anywhere;
+}
+article small {
+  overflow-wrap: anywhere;
+}

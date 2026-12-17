@@ -7,6 +7,29 @@ const feed = (url: string, title = "测试", uid = url) => ({
   items: [{ title, summary: "", address: url, uid, published: null }],
 });
 const item = feed("https://news.example.org/a?utm_source=feed");
+test("手动分析可并发，单篇重复请求不扣额度，期间仍可收藏和标记已读", async (t) => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => (finish = resolve));
+  const db = openStore(":memory:", undefined, async () => {
+    await pending;
+    return result;
+  });
+  t.after(() => db.close());
+  db.save(item, "first", 30);
+  db.save(feed("https://news.example.org/b"), "second", 30);
+  const a = db.rank.run(1),
+    b = db.rank.run(2);
+  await assert.rejects(db.rank.run(1), /正在分析/);
+  assert.equal(db.rank.settings().used, 2);
+  assert.equal(db.articles().filter((r) => r.state === "分析中").length, 2);
+  db.mark(1, "star", true);
+  db.mark(2, "seen", false);
+  finish();
+  await Promise.all([a, b]);
+  assert.ok(db.articles().every((r) => r.result));
+  assert.equal(db.rank.counts()?.stars, 1);
+  assert.equal(db.rank.counts()?.unread, 1);
+});
 test("来源、收藏、分组和未读先筛选再截取，保留跨来源合并的历史条目", () => {
   const db = openStore(":memory:");
   try {

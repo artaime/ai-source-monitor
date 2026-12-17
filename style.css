@@ -78,6 +78,142 @@ aside button {
   width: 100%;
   margin: 4px 0;
 }
+.sidebar,
+.subscriptions,
+.subBody {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.sidebar {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  height: 100dvh;
+  overflow: auto;
+  width: 250px;
+}
+.sidebar > button,
+.sidebar > strong,
+.subHead,
+.subSearch,
+.subOptions {
+  flex: none;
+}
+.subscriptions {
+  margin-top: 20px;
+}
+.subHead,
+.subSearch,
+.subOptions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.subHead {
+  color: #576e83;
+  font-size: 13px;
+  padding-left: 8px;
+}
+.subHead > span {
+  margin-right: auto;
+}
+.subHead button {
+  width: auto;
+  padding: 6px;
+}
+.subHead .mobileSubs {
+  display: none;
+}
+.subSearch {
+  border: 1px solid #d9e3ec;
+  background: white;
+  border-radius: 9px;
+  padding: 0 9px;
+  margin: 4px 0 8px;
+  color: #698094;
+}
+.subSearch input {
+  border: 0;
+  min-width: 0;
+  font-size: 13px;
+  padding: 8px 4px;
+}
+.subOptions {
+  margin-bottom: 6px;
+}
+.subOptions select {
+  min-width: 0;
+  max-width: none;
+  font-size: 12px;
+  padding: 7px 3px;
+  flex: 1;
+}
+.subList {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #bccfd9 transparent;
+}
+.subItem,
+.subGroup {
+  text-align: left;
+  margin: 2px 0;
+  padding: 9px;
+}
+.subItem svg {
+  margin-left: auto;
+  color: #90a5b4;
+  cursor: grab;
+  opacity: 0.4;
+}
+.subItem:hover svg,
+.subItem:focus svg {
+  opacity: 1;
+}
+.subItem.dropTarget {
+  background: #d7efeb;
+  outline: 1px dashed #087970;
+  outline-offset: -2px;
+}
+.subGroup {
+  font-size: 13px;
+  font-weight: 600;
+  color: #536b80;
+  margin-top: 8px;
+}
+.subGroup[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+.subGroup small {
+  font-weight: 400;
+  font-size: 12px;
+}
+.subToggle {
+  flex: none;
+  align-self: flex-end;
+  width: auto;
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 13px;
+  color: #087970;
+}
+@media (min-width: 681px) and (max-height: 510px) {
+  .sidebar {
+    padding-block: 8px;
+  }
+  .sidebar strong {
+    margin-bottom: 4px;
+  }
+  .sidebar > button {
+    padding-block: 4px;
+    margin: 0;
+  }
+  .subscriptions {
+    margin-top: 4px;
+    min-height: 150px;
+  }
+}
 aside span,
 .search input {
   overflow: hidden;
@@ -492,6 +628,54 @@ select {
 .danger {
   color: #ac321e;
 }
+.sourceEdit {
+  width: min(94%, 560px);
+}
+.sourceEdit fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.sourceEdit h2 {
+  margin: 0 0 18px;
+}
+.sourceEdit label:not(.pauseSource) {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 12px 0;
+}
+.sourceEdit select,
+.sourceEdit input[type="number"] {
+  width: 100%;
+  max-width: 100%;
+}
+.sourceEdit textarea {
+  margin: 0;
+}
+.sourceEdit .pauseSource {
+  justify-content: flex-start;
+}
+.sourcePair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.editSummary {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.editSummary div {
+  padding: 12px 0;
+  border-bottom: 1px solid #e5ecf1;
+}
+.editSummary p {
+  margin: 6px 0;
+}
+.editSummary b {
+  color: #087970;
+}
 button.danger:hover {
   background: #ffefea;
   color: #91270e;
@@ -536,6 +720,9 @@ form .primary {
     display: block;
   }
   aside:not(.agent) {
+    position: static;
+    height: auto;
+    flex-direction: row;
     width: 100%;
     padding: 10px;
     display: flex;
@@ -550,8 +737,20 @@ form .primary {
     width: auto;
     padding: 7px;
   }
-  aside:not(.agent) > :nth-child(n + 6) {
+  .subscriptions {
+    width: 100%;
+    margin: 0;
+  }
+  .subHead > span,
+  .subscriptions:not(.expanded) .subBody {
     display: none;
+  }
+  .subHead .mobileSubs {
+    display: flex;
+    margin-right: auto;
+  }
+  .subList {
+    max-height: 40dvh;
   }
   header {
     padding: 10px;

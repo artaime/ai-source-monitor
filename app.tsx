@@ -1,5 +1,7 @@
-import type { Ticket, Operation } from "./management.ts";
+import type { Ticket, Operation, SourceEdit } from "./management.ts";
+import { SourceEditor, EditSummary } from "./SourceEditor.tsx";
 import { Notifications } from "./NotificationsPanel.tsx";
+import { Subscriptions } from "./Subscriptions.tsx";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -67,6 +69,7 @@ function App() {
       configured: boolean;
     }>({ sources: [], articles: [], configured: false });
   const sources = all.filter((s) => !s.removed);
+  const [editingSource, setEditingSource] = useState<{ id: number; expected: SourceEdit }>();
   const [archived, setArchived] = useState(false),
     [ticket, confirmTicket] = useState<Ticket>(),
     [phrase, setPhrase] = useState(""),
@@ -109,6 +112,7 @@ function App() {
         phrase,
       });
       if (value) {
+        setEditingSource(undefined);
         select(0);
         setGroup("");
         setDiagnosis("");
@@ -195,6 +199,20 @@ function App() {
     show(undefined);
     warn("");
   }
+  const [analysis, setAnalysis] = useState<Record<number, string>>({});
+  async function analyze(id: number) {
+    if (analysis[id] === "分析中" || !confirm(disclosure + " 确认分析？")) return;
+    setAnalysis(prev => ({ ...prev, [id]: "分析中" }));
+    let error = "";
+    try {
+      await post("analyze", { id });
+    } catch (e) {
+      error = (e as Error).message;
+    } finally {
+      await load();
+      setAnalysis(prev => ({ ...prev, [id]: error }));
+    }
+  }
   async function run(action: string, data: object) {
     wait(true);
     warn("");
@@ -242,7 +260,7 @@ function App() {
   const title = sources.find((s) => s.id === filter)?.name || page;
   return (
     <div className="layout">
-      <aside>
+      <aside className="sidebar">
         <strong>
           <Radar size={30} />
           Tech Radar
@@ -273,23 +291,9 @@ function App() {
             )}
           </button>
         ))}
-        <label>
-          我的订阅
-          <button aria-label="新增" onClick={() => edit("")}>
-            <Plus />
-          </button>
-        </label>
-        {sources.map((s) => (
-          <button
-            key={s.id}
-            className={filter === s.id ? "active" : ""}
-            onClick={() => navigate("情报中心", s.id)}
-          >
-            <i className={s.paused ? "off" : s.error ? "bad" : ""} />
-            <span>{s.name}</span>
-          </button>
-        ))}
-        {!sources.length && <small>还没有订阅</small>}
+        <Subscriptions sources={sources} selected={filter} add={() => edit("")}
+          open={id => navigate("情报中心", id)}
+          move={(id, category) => run("group", { id, category })} />
       </aside>
       <main>
         <header>
@@ -420,6 +424,14 @@ function App() {
                   <footer>
                     {!archived && (
                       <>
+                        <button onClick={() => {
+                          const { id, name, url, mode, selector, minutes, paused, category } = s;
+                          warn("");
+                          setEditingSource({ id, expected: {
+                            name, url, mode, selector, minutes, paused: !!paused, category,
+                            ...(settings.prefs["source:" + id] ?? emptyPref),
+                          } });
+                        }}>编辑消息源</button>
                         <button
                           onClick={() => {
                             const name = window.prompt(
@@ -445,7 +457,7 @@ function App() {
                             })
                           }
                         >
-                          <Periods />
+                          <Periods current={s.minutes} />
                         </select>
                         <button
                           disabled={busy}
@@ -592,7 +604,9 @@ function App() {
                       )}
                     </div>
                   )}
-                  {a.state && <small>{a.state}</small>}
+                  {analysis[a.id] && analysis[a.id] !== "分析中"
+                    ? <small role="alert">{analysis[a.id]}</small>
+                    : !analysis[a.id] && a.state && a.state !== "分析中" && <small>{a.state}</small>}
                   {expanded === a.id && a.previous && (
                     <div className="before">
                       <b>上次内容</b>
@@ -609,13 +623,12 @@ function App() {
                       <ArrowUpRight />
                     </a>
                     <button
-                      disabled={busy || a.state === "分析中"}
-                      onClick={() => {
-                        if (confirm(disclosure + " 确认分析？"))
-                          void run("analyze", { id: a.id });
-                      }}
+                      disabled={analysis[a.id] === "分析中" || a.state === "分析中"}
+                      onClick={() => void analyze(a.id)}
                     >
-                      {a.result
+                      {analysis[a.id] === "分析中" || a.state === "分析中"
+                        ? "分析中…"
+                        : a.result
                         ? "重新分析"
                         : a.state === "分析失败"
                           ? "重试分析"
@@ -697,6 +710,22 @@ function App() {
           edit={edit}
         />
       )}
+      {editingSource && (
+        <SourceEditor initial={editingSource.expected} hidden={!!ticket}
+          error={error} busy={busy} close={() => { setEditingSource(undefined); warn(""); }}
+          preview={async (changes) => {
+            wait(true);
+            warn("");
+            try {
+              confirmTicket(await post("editSource", { ...editingSource, changes }));
+            } catch (e) {
+              warn(String(e));
+            } finally {
+              wait(false);
+            }
+          }}
+        />
+      )}
       {ticket && (
         <div className="veil">
           <form
@@ -717,13 +746,17 @@ function App() {
                   resume: "恢复",
                   interval: "调整周期",
                   repair: "确认修复采集规则",
+                  edit: "确认编辑消息源",
                 }[ticket.op]
               }
             </h2>
             <b>{ticket.name}</b>
+            {ticket.edit && <EditSummary preview={ticket.edit} />}
+            {!ticket.edit && (
             <p>
               {ticket.url} {ticket.selector}
             </p>
+            )}
             {ticket.op === "remove" && (
               <p>停止采集，保留历史情报、收藏和分析。可在「已移除」中恢复。</p>
             )}
@@ -775,7 +808,7 @@ function App() {
                 disabled={busy}
                 onClick={() => decide(false)}
               >
-                取消
+                {ticket.edit && editingSource ? "返回修改" : "取消"}
               </button>
               <button
                 disabled={
@@ -787,7 +820,7 @@ function App() {
                   ? "确认彻底删除"
                   : ticket.op === "repair"
                     ? "应用修复并补查"
-                    : "确认操作"}
+                    : ticket.edit ? "确认保存" : "确认操作"}
               </button>
             </footer>
             {error && (
@@ -956,8 +989,8 @@ function App() {
     </div>
   );
 }
-function Periods() {
-  return [5, 15, 30, 60, 120, 360, 1440].map((m) => (
+function Periods({ current = 30 }: { current?: number }) {
+  return [...new Set([5, 15, 30, 60, 120, 360, 1440, current])].sort((a,b) => a-b).map((m) => (
     <option key={m} value={m}>
       每 {m} 分钟
     </option>

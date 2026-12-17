@@ -97,6 +97,49 @@ try {
     await click("确认订阅");
     await page.locator("article").first().waitFor();
     console.log("articles", await page.locator("article").count());
+    let finish!: () => void;
+    const hold = new Promise<void>((resolve) => (finish = resolve));
+    const requests = new Set<number>();
+    await page.route("**/api/analyze", async (route) => {
+      requests.add(route.request().postDataJSON().id);
+      await hold;
+      await route.fulfill({ json: { ok: true } });
+    });
+    const cards = page.locator("article");
+    for (const index of [0, 1]) {
+      page.once("dialog", (d) => d.accept());
+      const started = page.waitForRequest("**/api/analyze");
+      await cards.nth(index).getByRole("button", { name: "AI 分析" }).click();
+      await started;
+      assert.ok(
+        await cards
+          .nth(index)
+          .getByRole("button", { name: "分析中" })
+          .isDisabled(),
+      );
+    }
+    await cards.first().getByRole("button", { name: "有用" }).click();
+    await cards.first().locator('[aria-pressed="true"]').waitFor();
+    assert.equal(requests.size, 2);
+    await page.locator(".subItem").first().click();
+    await page.getByRole("button", { name: "分析中" }).first().waitFor();
+    finish();
+    await page
+      .getByRole("button", { name: "分析中" })
+      .first()
+      .waitFor({ state: "hidden" });
+    await page.unroute("**/api/analyze");
+    await click("情报中心");
+    await cards.last().scrollIntoViewIfNeeded();
+    assert.ok(
+      await page
+        .locator(".sidebar")
+        .evaluate(
+          (el) =>
+            window.scrollY > 0 && Math.abs(el.getBoundingClientRect().top) < 1,
+        ),
+    );
+    await page.evaluate(() => scrollTo(0, 0));
     await click("关注偏好");
     await page.getByLabel("关注重点").fill("重点关注插件协议");
     await click("保存偏好");
@@ -126,7 +169,10 @@ try {
       console.log("AI classification, evidence and persistence OK");
     }
     await click("不感兴趣");
-    await page.locator('button[aria-pressed="true"]').first().waitFor();
+    await page
+      .getByRole("button", { name: "不感兴趣", pressed: true })
+      .first()
+      .waitFor();
     await page.getByLabel("推荐筛选").selectOption("不感兴趣");
     assert.equal(await page.locator("article").count(), 1);
     await page.getByLabel("推荐筛选").selectOption("");
@@ -141,8 +187,35 @@ try {
           ?.getAttribute("fill") === "currentColor",
     );
     await click("收藏夹");
+    await page.locator("article").first().waitFor();
     assert.equal(await page.locator("article").count(), 1);
     await click("消息源");
+    await click("编辑消息源");
+    const editor = page.getByRole("dialog", { name: "编辑消息源" });
+    await editor.getByLabel("来源名称").fill("Pi 发布动态");
+    await editor.getByLabel("检查周期").fill("75");
+    await click("预览修改");
+    await click("返回修改");
+    assert.equal(
+      await editor.getByLabel("来源名称").inputValue(),
+      "Pi 发布动态",
+    );
+    await click("预览修改");
+    await click("确认保存");
+    await page
+      .locator("article")
+      .getByText("Pi 发布动态", { exact: true })
+      .waitFor();
+    assert.equal(await page.getByLabel("检查周期").inputValue(), "75");
+    await click("编辑消息源");
+    await editor.getByLabel("订阅地址").fill("https://go.dev/blog/");
+    await editor.getByLabel("采集方式").selectOption("list");
+    await editor.getByLabel("CSS 选择器").fill(".blogtitle a");
+    await click("试采并预览");
+    await page.getByText(/试采成功/).waitFor();
+    await click("返回修改");
+    await click("关闭编辑");
+    assert.match(await page.locator("article").innerText(), /github.com/);
     await click("暂停");
     await click("恢复");
     await page.getByRole("button", { name: "暂停" }).waitFor();
@@ -153,6 +226,40 @@ try {
     await click("预览来源");
     await page.getByPlaceholder("分组（可选）").fill("开发工具");
     await click("确认订阅");
+    const subs = page.locator(".subItem");
+    await subs.nth(1).waitFor();
+    await subs.first().dragTo(subs.nth(1));
+    assert.match(await subs.nth(1).innerText(), /Pi 发布动态/);
+    await page.reload();
+    await subs.nth(1).waitFor();
+    assert.match(await subs.nth(1).innerText(), /Pi 发布动态/);
+    await page.getByLabel("筛选订阅").fill("开发工具");
+    assert.equal(await subs.count(), 1);
+    await page.getByLabel("筛选订阅").fill("");
+    await click("按分组展示");
+    await page.locator(".subGroup").filter({ hasText: "开发工具" }).click();
+    assert.equal(await subs.count(), 1);
+    await click("全部折叠");
+    assert.equal(await subs.count(), 0);
+    await page.reload();
+    await page.getByRole("button", { name: "全部展开" }).waitFor();
+    assert.equal(await subs.count(), 0);
+    await page.getByLabel("筛选订阅").fill("开发工具");
+    assert.equal(await subs.count(), 1);
+    await click("全部折叠");
+    assert.equal(await subs.count(), 0);
+    await click("全部展开");
+    await page.getByLabel("筛选订阅").fill("");
+    assert.equal(await subs.count(), 0);
+    await click("全部展开");
+    assert.equal(await subs.count(), 2);
+    await click("按分组展示");
+    await click("筛选和排序");
+    await page.getByLabel("订阅状态").selectOption("off");
+    await page.getByText("没有匹配的订阅").waitFor();
+    await page.getByLabel("订阅状态").selectOption("");
+    await page.getByLabel("订阅排序").selectOption("name");
+    assert.equal(await subs.count(), 2);
     await page.getByLabel("按分组筛选").selectOption("开发工具");
     await page.locator("article").first().waitFor();
     assert.ok((await page.locator("article").count()) > 0);

@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { notifications } from "../notifications.ts";
+import { dingMessage } from "../dingtalk.ts";
 import { ranking } from "../ranking.ts";
 import { openStore } from "../store.ts";
 const cutoff = Date.parse("2026-12-16T00:30:00Z");
@@ -179,6 +180,69 @@ test("磁盘重启后补发积压提醒和简报，中断的测试任务保持�
   } finally {
     second.close();
   }
+});
+test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
+  const calls: { target: URL; body: string }[] = [];
+  const f = fixture(async (target, _, body) => {
+    calls.push({ target, body });
+    return { status: 200, code: calls.length === 1 ? 310000 : 0 };
+  });
+  const n = f.notify;
+  const url = "https://oapi.dingtalk.com/robot/send";
+  await assert.rejects(n.configure({ ...options, url }));
+  await n.configure({
+    ...options,
+    url: url + "?access_token=mockToken",
+    secret: "SECdemo",
+    keyword: "科技观察",
+  });
+  assert.doesNotMatch(JSON.stringify(n.view()), /SECdemo|mockToken/);
+  n.test();
+  await n.work();
+  const l = n.view().logs[0];
+  assert.equal(l.state, "失败");
+  assert.equal(l.dingCode, 310000);
+  assert.equal(
+    calls[0].target.searchParams.get("sign"),
+    "rtDCeGL9/r/GKD2T4abY/r0+YusC5dlqYHvvd86zsQ8=",
+  );
+  assert.match(JSON.parse(calls[0].body).text.content, /科技观察.*测试通知/);
+  f.at(cutoff);
+  n.retry(l.id, false);
+  await n.work();
+  assert.notEqual(
+    calls[1].target.searchParams.get("sign"),
+    calls[0].target.searchParams.get("sign"),
+  );
+  assert.equal(n.view().logs[0].state, "已受理");
+  f.record(1);
+  await n.work();
+  assert.match(calls[2].body, /重要提醒.*摘要/);
+  f.at(cutoff + 86400000);
+  await n.work();
+  assert.match(calls[3].body, /每日简报.*已提醒/);
+  assert.doesNotMatch(calls[3].body, /摘要/);
+  await n.configure(options);
+  assert.equal(n.view().signed, false);
+  n.test();
+  await n.work();
+  assert.equal(calls[4].target.search, "");
+  assert.equal(JSON.parse(calls[4].body).kind, "测试");
+  f.db.close();
+});
+test("钉钉长简报按字节限制保留完整条目", () => {
+  const entry = {
+    title: "测试",
+    address: "https://example.com/",
+    indexedOnly: false,
+    ...result,
+  };
+  const body = dingMessage(
+    { kind: "简报", items: Array(200).fill(entry) },
+    "关注",
+  );
+  assert.ok(Buffer.byteLength(body.text.content) < 4000);
+  assert.match(body.text.content, /另有/);
 });
 test("真实入库分析排除首次订阅，同一版本重复分析不重复提醒", async () => {
   const store = openStore(":memory:", undefined, async () => result);

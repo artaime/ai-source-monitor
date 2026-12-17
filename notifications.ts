@@ -3,6 +3,7 @@ import { request } from "node:https";
 import { randomUUID } from "node:crypto";
 import { publicEndpoint } from "./feed.ts";
 import type { Verdict } from "./analysis.ts";
+import { isDingTalk, sign, dingMessage } from "./dingtalk.ts";
 
 type Options = {
   time: string;
@@ -10,6 +11,9 @@ type Options = {
   daily: boolean;
   url?: string;
   clear?: boolean;
+  secret?: string;
+  keyword?: string;
+  unsigned?: boolean;
 };
 const day = 86400000;
 function cutoff(now: number, time: string) {
@@ -19,25 +23,50 @@ function cutoff(now: number, time: string) {
 }
 async function webhook(url: URL, key: string, body: string) {
   const { address, family } = await publicEndpoint(url);
-  return new Promise<number>((resolve, reject) => {
-    const req = request(
-      url,
-      {
-        method: "POST",
-        agent: false,
-        family,
-        lookup: (_, __, cb) => cb(null, address, family),
-        headers: { "Content-Type": "application/json", "Idempotency-Key": key },
-        signal: AbortSignal.timeout(10000),
-      },
-      (res) => {
-        resolve(res.statusCode ?? 0);
-        res.destroy();
-      },
-    );
-    req.on("error", reject);
-    req.end(body);
-  });
+  return new Promise<number | { status: number; code: number }>(
+    (resolve, reject) => {
+      const req = request(
+        url,
+        {
+          method: "POST",
+          agent: false,
+          family,
+          lookup: (_, __, cb) => cb(null, address, family),
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": key,
+          },
+          signal: AbortSignal.timeout(10000),
+        },
+        (res) => {
+          const status = res.statusCode ?? 0;
+          if (!isDingTalk(url) || status < 200 || status >= 300) {
+            resolve(status);
+            res.destroy();
+            return;
+          }
+          let raw = "";
+          res.setEncoding("utf8");
+          res.on("error", reject);
+          res.on("data", (chunk) => {
+            raw += chunk;
+            if (raw.length > 8192) res.destroy(Error("响应过大"));
+          });
+          res.on("end", () => {
+            try {
+              const code = JSON.parse(raw).errcode;
+              if (!Number.isSafeInteger(code)) throw Error();
+              resolve({ status, code });
+            } catch {
+              reject(Error("钉钉响应无效"));
+            }
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end(body);
+    },
+  );
 }
 export function notifications(
   db: DatabaseSync,
@@ -63,12 +92,23 @@ export function notifications(
  END;
  CREATE TRIGGER IF NOT EXISTS forget_events AFTER DELETE ON ranks BEGIN DELETE FROM events WHERE key=OLD.key; END;
  UPDATE deliveries SET state='结果未知' WHERE state='发送中';`);
+  if (
+    !db
+      .prepare("PRAGMA table_info(delivery_settings)")
+      .all()
+      .some((c) => c.name === "secret")
+  )
+    db.exec(
+      "BEGIN; ALTER TABLE delivery_settings ADD COLUMN secret TEXT DEFAULT ''; ALTER TABLE delivery_settings ADD COLUMN keyword TEXT DEFAULT ''; ALTER TABLE deliveries ADD COLUMN dingCode INTEGER; COMMIT;",
+    );
   db.prepare(
-    "INSERT OR IGNORE INTO delivery_settings VALUES(1,'','08:30','重要',1,?,0)",
+    "INSERT OR IGNORE INTO delivery_settings(id,url,time,level,daily,cursor,since) VALUES(1,'','08:30','重要',1,?,0)",
   ).run(cutoff(now(), "08:30"));
   function settings() {
     return db.prepare("SELECT * FROM delivery_settings").get() as {
       url: string;
+      secret: string;
+      keyword: string;
       time: string;
       level: string;
       daily: number;
@@ -196,30 +236,41 @@ export function notifications(
           "UPDATE deliveries SET state='发送中',tries=tries+1,updated=? WHERE id=?",
         ).run(now(), row.id);
         let status = 0;
+        let code: number | null = null;
         try {
-          status = await send(
-            new URL(settings().url),
+          const cfg = settings();
+          const target = new URL(cfg.url);
+          const ding = isDingTalk(target);
+          if (ding) sign(target, cfg.secret, now());
+          const response = await send(
+            target,
             String(row.token),
-            JSON.stringify(body),
+            JSON.stringify(ding ? dingMessage(body, cfg.keyword) : body),
           );
+          if (typeof response === "number") status = response;
+          else {
+            status = response.status;
+            code = response.code;
+          }
         } catch {
           /* 连接中断时无法判断对端是否收到 */
         }
         const attempts = Number(row.tries);
         const state = !status
           ? "结果未知"
-          : status >= 200 && status < 300
+          : status >= 200 && status < 300 && !code
             ? "已受理"
             : (status === 429 || status >= 500) && attempts < 2
               ? "等待重试"
               : "失败";
         db.prepare(
-          "UPDATE deliveries SET state=?,updated=?,due=?,status=? WHERE id=?",
+          "UPDATE deliveries SET state=?,updated=?,due=?,status=?,dingCode=? WHERE id=?",
         ).run(
           state,
           now(),
           now() + (attempts ? 300000 : 60000),
           status,
+          code,
           row.id,
         );
       }
@@ -241,7 +292,17 @@ export function notifications(
         const u = new URL(o.url);
         if (u.protocol !== "https:" || u.hash || u.href.length > 4096)
           throw Error();
-        await publicEndpoint(u);
+        if (u.hostname === "oapi.dingtalk.com") {
+          if (
+            !isDingTalk(u) ||
+            u.username ||
+            u.password ||
+            !u.searchParams.get("access_token")?.trim()
+          )
+            throw Error();
+          u.searchParams.delete("sign");
+          u.searchParams.delete("timestamp");
+        } else await publicEndpoint(u);
         next = u.href;
       } catch {
         throw Error("请使用有效的公网 HTTPS Webhook 地址");
@@ -250,6 +311,23 @@ export function notifications(
     const old = settings(),
       url = o.clear ? "" : next || old.url;
     const changed = url !== old.url;
+    const ding = !!url && isDingTalk(new URL(url));
+    if (!o.clear && !ding && (o.secret || o.keyword))
+      throw Error("请填写钉钉群机器人 Webhook 地址");
+    if (
+      typeof (o.secret ?? "") !== "string" ||
+      typeof (o.keyword ?? "") !== "string" ||
+      (o.secret?.length ?? 0) > 512 ||
+      (o.keyword?.length ?? 0) > 80
+    )
+      throw Error("钉钉安全设置无效");
+    const secret =
+      ding && !o.unsigned
+        ? o.secret?.trim() || (changed ? "" : old.secret)
+        : "";
+    const keyword = ding
+      ? (o.keyword?.trim() ?? (changed ? "" : old.keyword))
+      : "";
     if (busy && (changed || old.level !== o.level || !!old.daily !== o.daily))
       throw Error("投递中，请稍后再修改渠道");
     const last = Number(
@@ -261,8 +339,16 @@ export function notifications(
       ).run(+changed, +(old.level !== o.level), +!o.daily);
     }
     db.prepare(
-      "UPDATE delivery_settings SET url=?,time=?,level=?,daily=?,since=?",
-    ).run(url, o.time, o.level, +o.daily, changed ? last : old.since);
+      "UPDATE delivery_settings SET url=?,time=?,level=?,daily=?,since=?,secret=?,keyword=?",
+    ).run(
+      url,
+      o.time,
+      o.level,
+      +o.daily,
+      changed ? last : old.since,
+      secret,
+      keyword,
+    );
   }
   function test() {
     if (!settings().url) throw Error("请先保存 Webhook 地址");
@@ -280,8 +366,11 @@ export function notifications(
       throw Error("无法重试，请检查投递状态并确认重复风险");
   }
   function view() {
-    const { url, time, level, daily } = settings();
+    const { url, time, level, daily, secret, keyword } = settings();
     return {
+      ding: !!url && isDingTalk(new URL(url)),
+      signed: !!secret,
+      keyword,
       channel: url ? new URL(url).origin : "",
       time,
       level,
@@ -292,7 +381,7 @@ export function notifications(
         .map((r) => report(r)),
       logs: db
         .prepare(
-          `SELECT d.id,d.kind,d.ref,d.state,d.updated,d.status,d.tries,d.due,e.title
+          `SELECT d.id,d.kind,d.ref,d.state,d.updated,d.status,d.dingCode,d.tries,d.due,e.title
            FROM deliveries d LEFT JOIN events e ON d.kind='提醒' AND d.ref=e.id
            ORDER BY d.updated DESC,d.id DESC LIMIT 100`,
         )
@@ -304,6 +393,7 @@ export function notifications(
         state: string;
         updated: number;
         status: number;
+        dingCode: number | null;
         tries: number;
         due: number;
       }[],

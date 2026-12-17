@@ -1,7 +1,9 @@
+import { management } from "./management.ts";
 import { ranking } from "./ranking.ts";
 import { DatabaseSync } from "node:sqlite";
 import { collect, type Rule, checkRule } from "./feed.ts";
 export type Source = Rule & {
+  removed?: number;
   category: string;
   attempted: number;
   failures: number;
@@ -57,7 +59,13 @@ export function openStore(
   db.exec(
     "CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY,article INTEGER,title TEXT,summary TEXT,changed INTEGER); CREATE INDEX IF NOT EXISTS article_history ON revisions(article,id)",
   );
-  const sources = () => db.prepare("SELECT * FROM sources").all() as Source[];
+  const sources = (all = false) =>
+    db
+      .prepare(
+        all ? "SELECT * FROM sources" : "SELECT * FROM sources WHERE removed=0",
+      )
+      .all() as Source[];
+  const manage = management(db);
   const rank = ranking(db, analyze);
   const articles = rank.list;
   const busy = new Set<number>();
@@ -157,14 +165,19 @@ export function openStore(
     }
   }
   async function check(s: Source) {
-    if (busy.has(s.id) || s.paused) return;
+    if (busy.has(s.id) || s.paused || s.removed) return;
+    const stamp = manage.stamp(s.id);
     busy.add(s.id);
     try {
       const feed = await fetchFeed(s.url, s, s.cursor);
+      if (stamp !== manage.stamp(s.id)) return;
       const current = sources().find((x) => x.id === s.id);
       if (current && !current.paused)
         save(feed, s.url, current.minutes, s.id, current);
+      manage.log(s.id, "", feed.items.length);
     } catch (e) {
+      if (stamp !== manage.stamp(s.id)) return;
+      manage.log(s.id, String(e).slice(0, 160), 0);
       db.prepare(
         "UPDATE sources SET failures=failures+1,attempted=?,error=?,next=? WHERE id=?",
       ).run(
@@ -180,12 +193,9 @@ export function openStore(
   function configure(id: number, paused: boolean, minutes: number) {
     if (!Number.isInteger(minutes) || minutes < 5 || minutes > 10080)
       throw Error("检查周期应在 5 至 10080 分钟之间");
-    db.prepare("UPDATE sources SET paused=?,minutes=?,next=? WHERE id=?").run(
-      +paused,
-      minutes,
-      Date.now(),
-      id,
-    );
+    db.prepare(
+      "UPDATE sources SET paused=?,minutes=?,next=? WHERE id=? AND removed=0",
+    ).run(+paused, minutes, Date.now(), id);
   }
   function mark(id: number, field: "seen" | "star", value: boolean) {
     db.prepare(
@@ -195,6 +205,7 @@ export function openStore(
     ).run(+value, id);
   }
   return {
+    manage,
     rank,
     sources,
     articles,

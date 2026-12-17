@@ -114,7 +114,9 @@ export function ranking(db: DatabaseSync, analyze = classify) {
         ? "待分析"
         : "";
     const added = db
-      .prepare("INSERT OR IGNORE INTO ranks(key,article,state) VALUES(?,?,?)")
+      .prepare(
+        "INSERT OR IGNORE INTO ranks(key,article,state,version) VALUES(?,?,?,abs(random() % 4503599627370496))",
+      )
       .run(key, id, state);
     if (!added.changes && revision)
       db.prepare(
@@ -202,7 +204,7 @@ export function ranking(db: DatabaseSync, analyze = classify) {
       return;
     const row = db
       .prepare(
-        "SELECT article FROM ranks WHERE state IN ('待分析','等待重试') AND retry<=? ORDER BY retry,article LIMIT 1",
+        "SELECT article FROM ranks WHERE state IN ('待分析','等待重试') AND retry<=? AND EXISTS (SELECT 1 FROM links l JOIN articles a ON a.id=l.article JOIN sources s ON s.id=a.source WHERE l.key=ranks.key AND s.removed=0) ORDER BY retry,article LIMIT 1",
       )
       .get(Date.now());
     if (row) await run(Number(row.article));

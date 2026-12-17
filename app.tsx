@@ -56,7 +56,7 @@ const disclosure =
 function App() {
   const [{ sources: all, articles, configured, settings = defaults }, set] =
     useState<{
-      sources: Source[];
+      sources: (Source & { repairable: boolean })[];
       articles: Ranked[];
       settings?: typeof defaults;
       configured: boolean;
@@ -68,12 +68,28 @@ function App() {
     [diagnosis, setDiagnosis] = useState(""),
     [revision, refresh] = useState(0);
   async function propose(id: number, op: Operation) {
+    if (
+      op === "repair" &&
+      !confirm(
+        "将网页结构、公开文本片段及历史样例发送给 ZLHub，消耗模型额度。测试通过后仍需确认才会修改规则。",
+      )
+    )
+      return;
+    wait(true);
     warn("");
     setPhrase("");
     try {
-      confirmTicket(await post("propose", { id, op, session: "page" }));
+      confirmTicket(
+        await post(op === "repair" ? "repair" : "propose", {
+          id,
+          op,
+          session: "page",
+        }),
+      );
     } catch (e) {
       warn(String(e));
+    } finally {
+      wait(false);
     }
   }
   async function decide(value: boolean) {
@@ -460,6 +476,15 @@ function App() {
                         >
                           诊断
                         </button>
+                        {s.repairable && (
+                          <button
+                            className="primary"
+                            disabled={busy}
+                            onClick={() => propose(s.id, "repair")}
+                          >
+                            测试修复规则
+                          </button>
+                        )}
                       </>
                     )}
                     <button
@@ -657,6 +682,7 @@ function App() {
                   pause: "暂停",
                   resume: "恢复",
                   interval: "调整周期",
+                  repair: "确认修复采集规则",
                 }[ticket.op]
               }
             </h2>
@@ -666,6 +692,26 @@ function App() {
             </p>
             {ticket.op === "remove" && (
               <p>停止采集，保留历史情报、收藏和分析。可在「已移除」中恢复。</p>
+            )}
+            {ticket.repair && (
+              <>
+                <div className="before">
+                  <b>最近成功的样例</b>
+                  <p className="full">{ticket.repair.before.join("\n")}</p>
+                </div>
+                <b>候选规则</b>
+                <p>
+                  <code>{ticket.repair.selector}</code>
+                </p>
+                <div className="insight">
+                  <b>实测匹配 {ticket.repair.count} 条</b>
+                  <p className="full">{ticket.repair.after.join("\n")}</p>
+                </div>
+                <p>
+                  确认后保存测试结果，并在下一轮调度复查。相同内容不会重复入库。预览有效期
+                  30 分钟。
+                </p>
+              </>
             )}
             {ticket.op === "interval" && (
               <p>
@@ -703,7 +749,11 @@ function App() {
                 }
                 className={ticket.op === "purge" ? "danger" : "primary"}
               >
-                {ticket.op === "purge" ? "确认彻底删除" : "确认操作"}
+                {ticket.op === "purge"
+                  ? "确认彻底删除"
+                  : ticket.op === "repair"
+                    ? "应用修复并补查"
+                    : "确认操作"}
               </button>
             </footer>
             {error && (
@@ -1153,7 +1203,10 @@ function Assist({
       )}
       {configured ? (
         <>
-          <p>查询订阅状态、检索文章，或提供地址准备订阅。</p>
+          <p>
+            查询订阅、诊断异常或申请修复。修复会将公开网页结构及历史样例发给
+            ZLHub，并消耗模型额度。
+          </p>
           <button disabled={status === "查询中…"} onClick={inspect}>
             检查模型能力
           </button>

@@ -138,7 +138,43 @@ export function ranking(db: DatabaseSync, analyze = classify) {
     )
     .all())
     track(Number(row.id), String(row.address), row.mode === "region", false);
-  function list() {
+  function counts() {
+    return db
+      .prepare(
+        `SELECT count(DISTINCT CASE WHEN a.seen=0 THEN l.key END) unread,
+      count(DISTINCT CASE WHEN a.star=1 THEN l.key END) stars
+      FROM links l JOIN articles a ON a.id=l.article`,
+      )
+      .get();
+  }
+  function list({
+    source = 0,
+    group = "",
+    star = false,
+    unread = false,
+    limit = 500,
+    article = 0,
+  } = {}) {
+    const conditions: string[] = [];
+    const args: (string | number)[] = [];
+    if (source) {
+      conditions.push(
+        "r.key IN (SELECT l.key FROM links l JOIN articles x ON x.id=l.article WHERE x.source=?)",
+      );
+      args.push(source);
+    }
+    if (group) {
+      conditions.push(
+        "r.key IN (SELECT l.key FROM links l JOIN articles x ON x.id=l.article JOIN sources s ON s.id=x.source WHERE s.category=? AND s.removed=0)",
+      );
+      args.push(group);
+    }
+    if (article) {
+      conditions.push("a.id=?");
+      args.push(article);
+    }
+    if (star) conditions.push("starred=1");
+    if (unread) conditions.push("viewed=0");
     const rows = db
       .prepare(
         `SELECT a.*,r.state,r.result,r.feedback,
@@ -146,9 +182,11 @@ export function ranking(db: DatabaseSync, analyze = classify) {
     (SELECT group_concat(DISTINCT x.source) FROM links l JOIN articles x ON x.id=l.article WHERE l.key=r.key) origins,
     (SELECT max(x.star) FROM links l JOIN articles x ON x.id=l.article WHERE l.key=r.key) starred,
     (SELECT min(x.seen) FROM links l JOIN articles x ON x.id=l.article WHERE l.key=r.key) viewed
-    FROM ranks r JOIN articles a ON a.id=r.article ORDER BY a.added DESC,coalesce(a.published,0) DESC,a.id DESC LIMIT 500`,
+    FROM ranks r JOIN articles a ON a.id=r.article
+    ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""}
+    ORDER BY a.added DESC,coalesce(a.published,0) DESC,a.id DESC LIMIT ?`,
       )
-      .all();
+      .all(...args, limit);
     return rows.map((row) => ({
       ...row,
       star: row.starred,
@@ -221,6 +259,7 @@ export function ranking(db: DatabaseSync, analyze = classify) {
   return {
     track,
     list,
+    counts,
     resolve,
     settings,
     preference,

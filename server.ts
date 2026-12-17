@@ -19,12 +19,39 @@ app.addHook("onRequest", async (req, res) => {
     return res.code(403).send();
 });
 app.register(files, { root: import.meta.dirname + "/dist" });
-app.get("/api/data", () => ({
-  sources: db.sources(true).map((s) => ({ ...s, repairable: repairable(s) })),
-  articles: db.articles(),
-  settings: db.rank.settings(),
-  configured,
-}));
+app.get<{ Querystring: Record<string, string> }>(
+  "/api/data",
+  ({ query: q }, res) => {
+    const source = Number(q.source ?? 0),
+      limit = Number(q.limit ?? 500);
+    if (
+      !Number.isSafeInteger(source) ||
+      source < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit >= Number.MAX_SAFE_INTEGER ||
+      typeof (q.group ?? "") !== "string"
+    )
+      return res.code(400).send({ message: "列表参数无效" });
+    const articles = db.articles({
+      source,
+      group: q.group,
+      star: q.star === "1",
+      unread: q.unread === "1",
+      limit: limit + 1,
+    });
+    return {
+      sources: db
+        .sources(true)
+        .map((s) => ({ ...s, repairable: repairable(s) })),
+      articles: articles.slice(0, limit),
+      more: articles.length > limit,
+      counts: db.rank.counts(),
+      settings: db.rank.settings(),
+      configured,
+    };
+  },
+);
 const running = new Map<string, ReturnType<typeof assistant>>();
 app.get("/api/sessions", () => db.manage.sessions());
 app.get("/api/notifications", () => db.notify.view());
@@ -243,7 +270,10 @@ app.post<{ Body: Input; Params: { action: string } }>(
         return res.code(409).send({ message: "会话正在执行" });
       const history = db.manage.history(session);
       const all = db.sources(true);
-      const article = db.articles().find((a) => a.id === req.body.article);
+      const article =
+        req.body.article && Number.isSafeInteger(req.body.article)
+          ? db.articles({ article: req.body.article })[0]
+          : undefined;
       const context = {
         page: req.body.page,
         source: all.find((s) => s.id === req.body.source)?.id,

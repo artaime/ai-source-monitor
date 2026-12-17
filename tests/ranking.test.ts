@@ -7,6 +7,50 @@ const feed = (url: string, title = "测试", uid = url) => ({
   items: [{ title, summary: "", address: url, uid, published: null }],
 });
 const item = feed("https://news.example.org/a?utm_source=feed");
+test("来源、收藏、分组和未读先筛选再截取，保留跨来源合并的历史条目", () => {
+  const db = openStore(":memory:");
+  try {
+    const id = db.save(item, "first", 30);
+    db.mark(1, "star", true);
+    db.mark(1, "seen", false);
+    const shared = db.save(
+      feed("https://news.example.org/a#duplicate"),
+      "shared",
+      30,
+    );
+    db.group(shared, "开源");
+    db.save(
+      {
+        name: "大批量来源",
+        items: Array.from(
+          { length: 501 },
+          (_, i) => feed("https://news.example.org/new/" + i).items[0],
+        ),
+      },
+      "bulk",
+      30,
+    );
+    assert.equal(db.articles().length, 500);
+    assert.ok(!db.articles().some((a) => a.id === 1));
+    for (const scope of [
+      { source: id },
+      { source: shared },
+      { group: "开源" },
+      { star: true },
+      { unread: true },
+    ]) {
+      assert.deepEqual(
+        db.articles(scope).map((a) => a.id),
+        [1],
+      );
+    }
+    assert.equal(db.articles({ limit: 1000 }).length, 502);
+    assert.equal(db.rank.counts()?.stars, 1);
+    assert.equal(db.rank.counts()?.unread, 1);
+  } finally {
+    db.close();
+  }
+});
 const result: Verdict = {
   level: "精选",
   summary: "摘要",
@@ -75,7 +119,9 @@ test("模型错误后原文可读、允许重试，修订后旧结果清除", as
 });
 test("分析期间发生修订时，旧请求不能覆盖新版本的待分析状态", async () => {
   let finish!: (value: Verdict) => void;
-  const pending = new Promise<Verdict>((resolve) => { finish = resolve; });
+  const pending = new Promise<Verdict>((resolve) => {
+    finish = resolve;
+  });
   const db = openStore(":memory:", undefined, () => pending);
   db.rank.budget(true, 3);
   db.save(item, "one", 30);

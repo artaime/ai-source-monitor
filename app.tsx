@@ -1,6 +1,6 @@
 import type { Ticket, Operation } from "./management.ts";
 import { Notifications } from "./NotificationsPanel.tsx";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Radar,
@@ -56,10 +56,13 @@ const defaults = {
 const disclosure =
   "将标题、公开正文或摘要、历史片段和关注偏好发给 ZLHub，消耗模型额度。";
 function App() {
-  const [{ sources: all, articles, configured, settings = defaults }, set] =
+  const [{ sources: all, articles, configured, settings = defaults, counts, more, loaded }, set] =
     useState<{
       sources: (Source & { repairable: boolean })[];
       articles: Ranked[];
+      counts?: { unread: number; stars: number };
+      more?: boolean;
+      loaded?: string;
       settings?: typeof defaults;
       configured: boolean;
     }>({ sources: [], articles: [], configured: false });
@@ -141,18 +144,36 @@ function App() {
     [error, warn] = useState(""),
     [panel, open] = useState(false),
     [expanded, expand] = useState(0);
-  function load() {
-    return fetch("/api/data")
-      .then((r) => r.json())
-      .then(set)
-      .catch(() => warn("服务连接失败"));
+  const [limit, setLimit] = useState(500);
+  const scope = new URLSearchParams({
+    source: String(filter),
+    group: page === "消息源" ? "" : group,
+    star: page === "收藏夹" ? "1" : "0",
+    unread: unread ? "1" : "0",
+  }).toString();
+  const request = useRef({ scope, limit, version: 0 });
+  async function load() {
+    const current = request.current;
+    const version = ++current.version;
+    try {
+      const r = await fetch("/api/data?" + current.scope + "&limit=" + current.limit);
+      if (!r.ok) throw Error();
+      const data = await r.json();
+      if (current === request.current && version === current.version)
+        set({ ...data, loaded: current.scope });
+    } catch {
+      if (current === request.current && version === current.version)
+        warn("服务连接失败");
+    }
   }
   useEffect(() => {
+    request.current = { scope, limit, version: 0 };
     void load();
     const t = setInterval(load, 30000);
     return () => clearInterval(t);
-  }, []);
+  }, [scope, limit]);
   function navigate(p: string, id = 0) {
+    setLimit(500);
     go(p);
     setArchived(false);
     setDiagnosis("");
@@ -200,7 +221,7 @@ function App() {
     }
   }
   const matches = (s: string) => s.toLowerCase().includes(query.toLowerCase());
-  const rows = articles.filter(
+  const rows = (loaded === scope ? articles : []).filter(
     (a) =>
       (!filter || (a.origins ?? [a.source]).includes(filter)) &&
       (!group ||
@@ -246,8 +267,8 @@ function App() {
                 {p === "消息源"
                   ? sources.length
                   : p === "收藏夹"
-                    ? articles.filter((a) => a.star).length
-                    : articles.filter((a) => !a.seen).length}
+                    ? counts?.stars ?? 0
+                    : counts?.unread ?? 0}
               </small>
             )}
           </button>
@@ -319,7 +340,7 @@ function App() {
             <select
               aria-label="按分组筛选"
               value={group}
-              onChange={(e) => setGroup(e.target.value)}
+              onChange={(e) => { setLimit(500); setGroup(e.target.value); }}
             >
               <option value="">全部分组</option>
               {groups.map((g) => (
@@ -518,7 +539,7 @@ function App() {
                   <button
                     key={t}
                     className={unread === !!i ? "chosen" : ""}
-                    onClick={() => toggle(!!i)}
+                    onClick={() => { setLimit(500); toggle(!!i); }}
                   >
                     {t}
                   </button>
@@ -630,7 +651,13 @@ function App() {
                   </footer>
                 </article>
               ))}
-              {!rows.length && !!sources.length && <p>当前没有匹配的情报</p>}
+              {loaded !== scope && !error && <p>正在加载情报…</p>}
+              {loaded === scope && !rows.length && !!sources.length && (
+                <p>{more ? "已加载的情报中暂无匹配项" : "当前没有匹配的情报"}</p>
+              )}
+              {loaded === scope && more && (
+                <button onClick={() => setLimit(limit + 500)}>加载更多情报</button>
+              )}
             </>
           )}
           {!all.length && (

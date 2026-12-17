@@ -22,6 +22,10 @@ import {
   Radio,
   Square,
   CheckCheck,
+  History,
+  Settings2,
+  SquarePen,
+  CornerDownLeft,
 } from "lucide-react";
 import type { Verdict, Preference } from "./analysis.ts";
 import type { Ranked } from "./ranking.ts";
@@ -58,18 +62,31 @@ const defaults = {
 const disclosure =
   "将标题、公开正文或摘要、历史片段和关注偏好发给 ZLHub，消耗模型额度。";
 function App() {
-  const [{ sources: all, articles, configured, settings = defaults, counts, more, loaded }, set] =
-    useState<{
-      sources: (Source & { repairable: boolean })[];
-      articles: Ranked[];
-      counts?: { unread: number; stars: number };
-      more?: boolean;
-      loaded?: string;
-      settings?: typeof defaults;
-      configured: boolean;
-    }>({ sources: [], articles: [], configured: false });
+  const [
+    {
+      sources: all,
+      articles,
+      configured,
+      settings = defaults,
+      counts,
+      more,
+      loaded,
+    },
+    set,
+  ] = useState<{
+    sources: (Source & { repairable: boolean })[];
+    articles: Ranked[];
+    counts?: { unread: number; stars: number };
+    more?: boolean;
+    loaded?: string;
+    settings?: typeof defaults;
+    configured: boolean;
+  }>({ sources: [], articles: [], configured: false });
   const sources = all.filter((s) => !s.removed);
-  const [editingSource, setEditingSource] = useState<{ id: number; expected: SourceEdit }>();
+  const [editingSource, setEditingSource] = useState<{
+    id: number;
+    expected: SourceEdit;
+  }>();
   const [archived, setArchived] = useState(false),
     [ticket, confirmTicket] = useState<Ticket>(),
     [phrase, setPhrase] = useState(""),
@@ -127,7 +144,9 @@ function App() {
       wait(false);
     }
   }
-  const [prefs, dialog] = useState(false),
+  const [budgetOpen, dialog] = useState(false),
+    [initialLimit, setInitialLimit] = useState(5),
+    [groupedSources, setGroupedSources] = useState(true),
     [level, choose] = useState(""),
     [focus, focusOn] = useState(""),
     [sample, display] = useState<Verdict>();
@@ -136,7 +155,11 @@ function App() {
     [query, search] = useState(""),
     [unread, toggle] = useState(false);
   const [url, input] = useState<string | null>(null),
-    [preview, show] = useState<{ name: string; items: Article[] }>(),
+    [preview, show] = useState<{
+      name: string;
+      total: number;
+      items: Article[];
+    }>(),
     [minutes, period] = useState(30);
   const [mode, setMode] = useState("auto"),
     [selector, setSelector] = useState(""),
@@ -160,7 +183,9 @@ function App() {
     const current = request.current;
     const version = ++current.version;
     try {
-      const r = await fetch("/api/data?" + current.scope + "&limit=" + current.limit);
+      const r = await fetch(
+        "/api/data?" + current.scope + "&limit=" + current.limit,
+      );
       if (!r.ok) throw Error();
       const data = await r.json();
       if (current === request.current && version === current.version)
@@ -190,6 +215,7 @@ function App() {
     warn("");
   }
   function edit(s: string | null) {
+    setInitialLimit(5);
     input(s);
     focusOn("");
     display(undefined);
@@ -201,8 +227,9 @@ function App() {
   }
   const [analysis, setAnalysis] = useState<Record<number, string>>({});
   async function analyze(id: number) {
-    if (analysis[id] === "分析中" || !confirm(disclosure + " 确认分析？")) return;
-    setAnalysis(prev => ({ ...prev, [id]: "分析中" }));
+    if (analysis[id] === "分析中" || !confirm(disclosure + " 确认分析？"))
+      return;
+    setAnalysis((prev) => ({ ...prev, [id]: "分析中" }));
     let error = "";
     try {
       await post("analyze", { id });
@@ -210,7 +237,7 @@ function App() {
       error = (e as Error).message;
     } finally {
       await load();
-      setAnalysis(prev => ({ ...prev, [id]: error }));
+      setAnalysis((prev) => ({ ...prev, [id]: error }));
     }
   }
   async function run(action: string, data: object) {
@@ -225,7 +252,7 @@ function App() {
         display(r);
         await load();
       } else {
-        if (action === "preferences") dialog(false);
+        if (action === "budget") dialog(false);
         if (action === "add") {
           edit(null);
           navigate("情报中心");
@@ -258,6 +285,17 @@ function App() {
       matches(a.title + " " + a.summary + " " + (a.result?.summary ?? "")),
   );
   const title = sources.find((s) => s.id === filter)?.name || page;
+  const listed = all.filter(
+    (s) =>
+      !!s.removed === archived &&
+      inGroup(s) &&
+      matches(s.name + " " + s.url + " " + s.category),
+  );
+  const sourceGroups = groupedSources
+    ? [...new Set(listed.map((s) => s.category))].sort((a, b) =>
+        !a ? 1 : !b ? -1 : a.localeCompare(b, "zh-CN"),
+      )
+    : [""];
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -285,15 +323,19 @@ function App() {
                 {p === "消息源"
                   ? sources.length
                   : p === "收藏夹"
-                    ? counts?.stars ?? 0
-                    : counts?.unread ?? 0}
+                    ? (counts?.stars ?? 0)
+                    : (counts?.unread ?? 0)}
               </small>
             )}
           </button>
         ))}
-        <Subscriptions sources={sources} selected={filter} add={() => edit("")}
-          open={id => navigate("情报中心", id)}
-          move={(id, category) => run("group", { id, category })} />
+        <Subscriptions
+          sources={sources}
+          selected={filter}
+          add={() => edit("")}
+          open={(id) => navigate("情报中心", id)}
+          move={(id, category) => run("group", { id, category })}
+        />
       </aside>
       <main>
         <header>
@@ -315,385 +357,450 @@ function App() {
             添加来源
           </button>
         </header>
-        {page === "简报与通知" ? <Notifications post={post} /> : (
-        <section>
-          <div className="heading">
-            <h1>{title}</h1>
-            <button
-              onClick={() => {
-                warn("");
-                dialog(true);
-              }}
-            >
-              关注偏好
-            </button>
-          </div>
-          {prefs && (
-            <Preferences
-              settings={settings}
-              sources={sources}
-              groups={groups}
-              error={error}
-              busy={busy}
-              close={() => dialog(false)}
-              save={(data) => run("preferences", data)}
-            />
-          )}
+        {page === "简报与通知" ? (
+          <Notifications post={post} />
+        ) : (
+          <section>
+            <div className="heading">
+              <h1>{title}</h1>
+            </div>
+            {budgetOpen && (
+              <AnalysisBudget
+                settings={settings}
+                error={error}
+                busy={busy}
+                close={() => dialog(false)}
+                save={(data) => run("budget", data)}
+              />
+            )}
 
-          {!filter && groups.length > 0 && (
-            <select
-              aria-label="按分组筛选"
-              value={group}
-              onChange={(e) => { setLimit(500); setGroup(e.target.value); }}
-            >
-              <option value="">全部分组</option>
-              {groups.map((g) => (
-                <option key={g}>{g}</option>
-              ))}
-            </select>
-          )}
-          <datalist id="groups">
-            {groups.map((g) => (
-              <option key={g} value={g} />
-            ))}
-          </datalist>
-          {error && url === null && <p role="alert">{error}</p>}
-          {page === "消息源" && (
-            <>
-              <nav>
-                <button
-                  className={!archived ? "chosen" : ""}
-                  onClick={() => {
-                    setArchived(false);
-                    setGroup("");
-                    setDiagnosis("");
-                  }}
-                >
-                  订阅中 {sources.length}
-                </button>
-                <button
-                  className={archived ? "chosen" : ""}
-                  onClick={() => {
-                    setArchived(true);
-                    setGroup("");
-                    setDiagnosis("");
-                  }}
-                >
-                  已移除 {all.length - sources.length}
-                </button>
-              </nav>
-              {diagnosis && <p className="insight full">{diagnosis}</p>}
-              {archived && !all.some((s) => s.removed) && (
-                <p>暂无已移除的订阅</p>
-              )}
-            </>
-          )}
-          {page === "消息源" ? (
-            all
-              .filter((s) => !!s.removed === archived)
-              .filter((s) => inGroup(s) && matches(s.name + s.url))
-              .map((s) => (
-                <article key={s.id}>
-                  <b>{s.name}</b>
-                  <p>{s.url}</p>
-                  <small>
-                    {
-                      {
-                        auto: "自动订阅",
-                        region: "区域监控",
-                        list: "静态列表",
-                        commits: "分支提交",
-                      }[s.mode]
-                    }{" "}
-                    {s.selector} · {s.category || "未分组"}
-                  </small>
-                  <p>
-                    {s.removed
-                      ? "已移除"
-                      : s.paused
-                        ? "已暂停"
-                        : "下次检查 " + date(s.next)}{" "}
-                    · 最近成功 {date(s.checked)}
-                    {s.attempted ? " · 最近尝试 " + date(s.attempted) : ""}
-                  </p>
-                  {s.error && (
-                    <p role="alert">
-                      连续失败 {s.failures} 次 · {s.error}
-                    </p>
-                  )}
-                  <footer>
-                    {!archived && (
-                      <>
-                        <button onClick={() => {
-                          const { id, name, url, mode, selector, minutes, paused, category } = s;
-                          warn("");
-                          setEditingSource({ id, expected: {
-                            name, url, mode, selector, minutes, paused: !!paused, category,
-                            ...(settings.prefs["source:" + id] ?? emptyPref),
-                          } });
-                        }}>编辑消息源</button>
-                        <button
-                          onClick={() => {
-                            const name = window.prompt(
-                              "分组名称（留空取消分组）",
-                              s.category,
-                            );
-                            if (name !== null) {
-                              setGroup("");
-                              void run("group", { id: s.id, category: name });
-                            }
-                          }}
-                        >
-                          调整分组
-                        </button>
-                        <select
-                          aria-label="检查周期"
-                          value={s.minutes}
-                          onChange={(e) =>
-                            run("configure", {
-                              id: s.id,
-                              value: !!s.paused,
-                              minutes: +e.target.value,
-                            })
-                          }
-                        >
-                          <Periods current={s.minutes} />
-                        </select>
-                        <button
-                          disabled={busy}
-                          onClick={() =>
-                            run("configure", {
-                              id: s.id,
-                              value: !s.paused,
-                              minutes: s.minutes,
-                            })
-                          }
-                        >
-                          {s.paused ? (
-                            <>
-                              <Play />
-                              恢复
-                            </>
-                          ) : (
-                            <>
-                              <Pause />
-                              暂停
-                            </>
-                          )}
-                        </button>
-                        <button
-                          disabled={busy || !!s.paused}
-                          onClick={() => run("check", { id: s.id })}
-                        >
-                          <RefreshCw />
-                          立即检查
-                        </button>
-                        <button
-                          onClick={async () => {
-                            try {
-                              const d = await post("diagnose", { id: s.id });
-                              setDiagnosis(
-                                [
-                                  s.name + " · " + d.advice,
-                                  ...d.history.map(
-                                    (h: {
-                                      at: number;
-                                      error: string;
-                                      count: number;
-                                    }) =>
-                                      date(h.at) +
-                                      "　" +
-                                      (h.error ||
-                                        "成功读取 " + h.count + " 条"),
-                                  ),
-                                ].join("\n"),
-                              );
-                            } catch (e) {
-                              warn(String(e));
-                            }
-                          }}
-                        >
-                          诊断
-                        </button>
-                        {s.repairable && (
-                          <button
-                            className="primary"
-                            disabled={busy}
-                            onClick={() => propose(s.id, "repair")}
-                          >
-                            测试修复规则
-                          </button>
-                        )}
-                      </>
-                    )}
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        propose(s.id, archived ? "restore" : "remove")
-                      }
-                    >
-                      {archived ? "恢复订阅" : "移除订阅"}
-                    </button>
-                    <button
-                      className="danger"
-                      disabled={busy}
-                      onClick={() => propose(s.id, "purge")}
-                    >
-                      彻底删除
-                    </button>
-                  </footer>
-                </article>
-              ))
-          ) : (
-            <>
-              <nav>
-                {["全部", "未读"].map((t, i) => (
-                  <button
-                    key={t}
-                    className={unread === !!i ? "chosen" : ""}
-                    onClick={() => { setLimit(500); toggle(!!i); }}
-                  >
-                    {t}
-                  </button>
+            {!filter && groups.length > 0 && (
+              <select
+                aria-label="按分组筛选"
+                value={group}
+                onChange={(e) => {
+                  setLimit(500);
+                  setGroup(e.target.value);
+                }}
+              >
+                <option value="">全部分组</option>
+                {groups.map((g) => (
+                  <option key={g}>{g}</option>
                 ))}
-                <select
-                  aria-label="推荐筛选"
-                  value={level}
-                  onChange={(e) => choose(e.target.value)}
-                >
-                  <option value="">全部级别</option>
-                  {["推荐", "重要", "精选", "普通", "不感兴趣"].map((l) => (
-                    <option key={l}>{l}</option>
-                  ))}
-                </select>
-                <small>{rows.length} 条</small>
-              </nav>
-              {rows.map((a) => (
-                <article key={a.id}>
-                  <div className="meta">
-                    <Radio />
-                    {all
-                      .filter((s) => (a.origins ?? [a.source]).includes(s.id))
-                      .map((s) => s.name + (s.removed ? "（已移除）" : ""))
-                      .join(" · ")}
-                    {a.result && <b className="level">{a.result.level}</b>}
-                    <small>
-                      {a.previous
-                        ? "修订于 " + date(a.added)
-                        : date(a.published || a.added)}
-                    </small>
-                  </div>
+              </select>
+            )}
+            <datalist id="groups">
+              {groups.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+            {error && url === null && <p role="alert">{error}</p>}
+            {page === "消息源" && (
+              <>
+                <nav>
                   <button
-                    className="headline"
+                    className={!archived ? "chosen" : ""}
                     onClick={() => {
-                      expand(expanded === a.id ? 0 : a.id);
-                      if (!a.seen) void run("seen", { id: a.id, value: true });
+                      setArchived(false);
+                      setGroup("");
+                      setDiagnosis("");
                     }}
                   >
-                    {!a.seen && <i />}
-                    {a.title}
+                    订阅中 {sources.length}
                   </button>
-                  {a.result && (
-                    <div className="insight">
-                      <b>AI 摘要</b> {a.result.summary}
-                      {expanded === a.id && (
+                  <button
+                    className={archived ? "chosen" : ""}
+                    onClick={() => {
+                      setArchived(true);
+                      setGroup("");
+                      setDiagnosis("");
+                    }}
+                  >
+                    已移除 {all.length - sources.length}
+                  </button>
+                  <button
+                    style={{ marginLeft: "auto" }}
+                    aria-pressed={groupedSources}
+                    onClick={() => setGroupedSources(!groupedSources)}
+                  >
+                    分组展示
+                  </button>
+                  <button
+                    onClick={() => {
+                      warn("");
+                      dialog(true);
+                    }}
+                  >
+                    自动分析与额度
+                  </button>
+                </nav>
+                {diagnosis && <p className="insight full">{diagnosis}</p>}
+                {archived && !all.some((s) => s.removed) && (
+                  <p>暂无已移除的订阅</p>
+                )}
+              </>
+            )}
+            {page === "消息源" ? (
+              sourceGroups.map((category) => {
+                const members = listed.filter(
+                  (s) => !groupedSources || s.category === category,
+                );
+                const cards = members.map((s) => (
+                  <article key={s.id}>
+                    <b>{s.name}</b>
+                    <p>{s.url}</p>
+                    <small>
+                      {
+                        {
+                          auto: "自动订阅",
+                          region: "区域监控",
+                          list: "静态列表",
+                          commits: "分支提交",
+                        }[s.mode]
+                      }{" "}
+                      {s.selector} · {s.category || "未分组"}
+                    </small>
+                    <p>
+                      {s.removed
+                        ? "已移除"
+                        : s.paused
+                          ? "已暂停"
+                          : "下次检查 " + date(s.next)}{" "}
+                      · 最近成功 {date(s.checked)}
+                      {s.attempted ? " · 最近尝试 " + date(s.attempted) : ""}
+                    </p>
+                    {s.error && (
+                      <p role="alert">
+                        连续失败 {s.failures} 次 · {s.error}
+                      </p>
+                    )}
+                    <footer>
+                      {!archived && (
                         <>
-                          <p>推荐理由　{a.result.reason}</p>
-                          <blockquote>原文摘录　{a.result.evidence}</blockquote>
+                          <button
+                            onClick={() => {
+                              const {
+                                id,
+                                name,
+                                url,
+                                mode,
+                                selector,
+                                minutes,
+                                paused,
+                                category,
+                              } = s;
+                              warn("");
+                              setEditingSource({
+                                id,
+                                expected: {
+                                  name,
+                                  url,
+                                  mode,
+                                  selector,
+                                  minutes,
+                                  paused: !!paused,
+                                  category,
+                                  ...(settings.prefs["source:" + id] ??
+                                    emptyPref),
+                                },
+                              });
+                            }}
+                          >
+                            编辑消息源
+                          </button>
+                          <button
+                            onClick={() => {
+                              const name = window.prompt(
+                                "分组名称（留空取消分组）",
+                                s.category,
+                              );
+                              if (name !== null) {
+                                setGroup("");
+                                void run("group", { id: s.id, category: name });
+                              }
+                            }}
+                          >
+                            调整分组
+                          </button>
+                          <select
+                            aria-label="检查周期"
+                            value={s.minutes}
+                            onChange={(e) =>
+                              run("configure", {
+                                id: s.id,
+                                value: !!s.paused,
+                                minutes: +e.target.value,
+                              })
+                            }
+                          >
+                            <Periods current={s.minutes} />
+                          </select>
+                          <button
+                            disabled={busy}
+                            onClick={() =>
+                              run("configure", {
+                                id: s.id,
+                                value: !s.paused,
+                                minutes: s.minutes,
+                              })
+                            }
+                          >
+                            {s.paused ? (
+                              <>
+                                <Play />
+                                恢复
+                              </>
+                            ) : (
+                              <>
+                                <Pause />
+                                暂停
+                              </>
+                            )}
+                          </button>
+                          <button
+                            disabled={busy || !!s.paused}
+                            onClick={() => run("check", { id: s.id })}
+                          >
+                            <RefreshCw />
+                            立即检查
+                          </button>
+                          <button
+                            onClick={async () => {
+                              try {
+                                const d = await post("diagnose", { id: s.id });
+                                setDiagnosis(
+                                  [
+                                    s.name + " · " + d.advice,
+                                    ...d.history.map(
+                                      (h: {
+                                        at: number;
+                                        error: string;
+                                        count: number;
+                                      }) =>
+                                        date(h.at) +
+                                        "　" +
+                                        (h.error ||
+                                          "成功读取 " + h.count + " 条"),
+                                    ),
+                                  ].join("\n"),
+                                );
+                              } catch (e) {
+                                warn(String(e));
+                              }
+                            }}
+                          >
+                            诊断
+                          </button>
+                          {s.repairable && (
+                            <button
+                              className="primary"
+                              disabled={busy}
+                              onClick={() => propose(s.id, "repair")}
+                            >
+                              测试修复规则
+                            </button>
+                          )}
                         </>
                       )}
-                    </div>
-                  )}
-                  {analysis[a.id] && analysis[a.id] !== "分析中"
-                    ? <small role="alert">{analysis[a.id]}</small>
-                    : !analysis[a.id] && a.state && a.state !== "分析中" && <small>{a.state}</small>}
-                  {expanded === a.id && a.previous && (
-                    <div className="before">
-                      <b>上次内容</b>
-                      <p>{a.previous}</p>
-                      <b>本次内容</b>
-                    </div>
-                  )}
-                  <p className={expanded === a.id ? "full" : "clip"}>
-                    {a.summary}
-                  </p>
-                  <footer>
-                    <a target="_blank" rel="noreferrer" href={a.address}>
-                      阅读原文
-                      <ArrowUpRight />
-                    </a>
-                    <button
-                      disabled={analysis[a.id] === "分析中" || a.state === "分析中"}
-                      onClick={() => void analyze(a.id)}
-                    >
-                      {analysis[a.id] === "分析中" || a.state === "分析中"
-                        ? "分析中…"
-                        : a.result
-                        ? "重新分析"
-                        : a.state === "分析失败"
-                          ? "重试分析"
-                          : "AI 分析"}
-                    </button>
-                    {[1, -1].map((f) => (
                       <button
-                        key={f}
-                        aria-pressed={a.feedback === f}
                         disabled={busy}
                         onClick={() =>
-                          run("feedback", {
-                            id: a.id,
-                            feedback: a.feedback === f ? 0 : f,
-                          })
+                          propose(s.id, archived ? "restore" : "remove")
                         }
                       >
-                        {f === 1 ? "有用" : "不感兴趣"}
+                        {archived ? "恢复订阅" : "移除订阅"}
                       </button>
+                      <button
+                        className="danger"
+                        disabled={busy}
+                        onClick={() => propose(s.id, "purge")}
+                      >
+                        彻底删除
+                      </button>
+                    </footer>
+                  </article>
+                ));
+                return groupedSources ? (
+                  <details className="sourceGroup" key={category} open>
+                    <summary>
+                      {category || "未分组"} <small>{members.length}</small>
+                    </summary>
+                    {cards}
+                  </details>
+                ) : (
+                  <div key="flat">{cards}</div>
+                );
+              })
+            ) : (
+              <>
+                <nav>
+                  {["全部", "未读"].map((t, i) => (
+                    <button
+                      key={t}
+                      className={unread === !!i ? "chosen" : ""}
+                      onClick={() => {
+                        setLimit(500);
+                        toggle(!!i);
+                      }}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                  <select
+                    aria-label="推荐筛选"
+                    value={level}
+                    onChange={(e) => choose(e.target.value)}
+                  >
+                    <option value="">全部级别</option>
+                    {["推荐", "重要", "精选", "普通", "不感兴趣"].map((l) => (
+                      <option key={l}>{l}</option>
                     ))}
+                  </select>
+                  <small>{rows.length} 条</small>
+                </nav>
+                {rows.map((a) => (
+                  <article key={a.id}>
+                    <div className="meta">
+                      <Radio />
+                      {all
+                        .filter((s) => (a.origins ?? [a.source]).includes(s.id))
+                        .map((s) => s.name + (s.removed ? "（已移除）" : ""))
+                        .join(" · ")}
+                      {a.result && <b className="level">{a.result.level}</b>}
+                      <small>
+                        {a.previous
+                          ? "修订于 " + date(a.added)
+                          : date(a.published || a.added)}
+                      </small>
+                    </div>
                     <button
-                      onClick={() => run("seen", { id: a.id, value: !a.seen })}
+                      className="headline"
+                      onClick={() => {
+                        expand(expanded === a.id ? 0 : a.id);
+                        if (!a.seen)
+                          void run("seen", { id: a.id, value: true });
+                      }}
                     >
-                      <CheckCheck />
-                      {a.seen ? "标为未读" : "标为已读"}
+                      {!a.seen && <i />}
+                      {a.title}
                     </button>
-                    <button
-                      aria-label="收藏"
-                      onClick={() => run("star", { id: a.id, value: !a.star })}
-                    >
-                      <Star fill={a.star ? "currentColor" : "none"} />
-                    </button>
-                  </footer>
-                </article>
-              ))}
-              {loaded !== scope && !error && <p>正在加载情报…</p>}
-              {loaded === scope && !rows.length && !!sources.length && (
-                <p>{more ? "已加载的情报中暂无匹配项" : "当前没有匹配的情报"}</p>
-              )}
-              {loaded === scope && more && (
-                <button onClick={() => setLimit(limit + 500)}>加载更多情报</button>
-              )}
-            </>
-          )}
-          {!all.length && (
-            <div className="empty">
-              <div className="scope">
-                <Radar size={100} />
-              </div>
-              <h2>关注第一个消息源</h2>
-              <p>粘贴博客、RSS 或 GitHub 地址，也可以监控网页中的价格表。</p>
-              <button className="primary" onClick={() => edit("")}>
-                <Plus />
-                添加来源
-              </button>
-              <p>试试这些公开订阅</p>
-              {examples.map((s, i) => (
-                <button key={s} onClick={() => edit(s)}>
-                  <Rss />
-                  {i ? "Go 官方博客" : "Pi Releases"}
+                    {a.result && (
+                      <div className="insight">
+                        <b>AI 摘要</b> {a.result.summary}
+                        {expanded === a.id && (
+                          <>
+                            <p>推荐理由　{a.result.reason}</p>
+                            <blockquote>
+                              原文摘录　{a.result.evidence}
+                            </blockquote>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {analysis[a.id] && analysis[a.id] !== "分析中" ? (
+                      <small role="alert">{analysis[a.id]}</small>
+                    ) : (
+                      !analysis[a.id] &&
+                      a.state &&
+                      a.state !== "分析中" && <small>{a.state}</small>
+                    )}
+                    {expanded === a.id && a.previous && (
+                      <div className="before">
+                        <b>上次内容</b>
+                        <p>{a.previous}</p>
+                        <b>本次内容</b>
+                      </div>
+                    )}
+                    <p className={expanded === a.id ? "full" : "clip"}>
+                      {a.summary}
+                    </p>
+                    <footer>
+                      <a target="_blank" rel="noreferrer" href={a.address}>
+                        阅读原文
+                        <ArrowUpRight />
+                      </a>
+                      <button
+                        disabled={
+                          analysis[a.id] === "分析中" || a.state === "分析中"
+                        }
+                        onClick={() => void analyze(a.id)}
+                      >
+                        {analysis[a.id] === "分析中" || a.state === "分析中"
+                          ? "分析中…"
+                          : a.result
+                            ? "重新分析"
+                            : a.state === "分析失败"
+                              ? "重试分析"
+                              : "AI 分析"}
+                      </button>
+                      {[1, -1].map((f) => (
+                        <button
+                          key={f}
+                          aria-pressed={a.feedback === f}
+                          disabled={busy}
+                          onClick={() =>
+                            run("feedback", {
+                              id: a.id,
+                              feedback: a.feedback === f ? 0 : f,
+                            })
+                          }
+                        >
+                          {f === 1 ? "有用" : "不感兴趣"}
+                        </button>
+                      ))}
+                      <button
+                        onClick={() =>
+                          run("seen", { id: a.id, value: !a.seen })
+                        }
+                      >
+                        <CheckCheck />
+                        {a.seen ? "标为未读" : "标为已读"}
+                      </button>
+                      <button
+                        aria-label="收藏"
+                        onClick={() =>
+                          run("star", { id: a.id, value: !a.star })
+                        }
+                      >
+                        <Star fill={a.star ? "currentColor" : "none"} />
+                      </button>
+                    </footer>
+                  </article>
+                ))}
+                {loaded !== scope && !error && <p>正在加载情报…</p>}
+                {loaded === scope && !rows.length && !!sources.length && (
+                  <p>
+                    {more ? "已加载的情报中暂无匹配项" : "当前没有匹配的情报"}
+                  </p>
+                )}
+                {loaded === scope && more && (
+                  <button onClick={() => setLimit(limit + 500)}>
+                    加载更多情报
+                  </button>
+                )}
+              </>
+            )}
+            {!all.length && (
+              <div className="empty">
+                <div className="scope">
+                  <Radar size={100} />
+                </div>
+                <h2>关注第一个消息源</h2>
+                <p>粘贴博客、RSS 或 GitHub 地址，也可以监控网页中的价格表。</p>
+                <button className="primary" onClick={() => edit("")}>
+                  <Plus />
+                  添加来源
                 </button>
-              ))}
-            </div>
-          )}
-        </section>
+                <p>试试这些公开订阅</p>
+                {examples.map((s, i) => (
+                  <button key={s} onClick={() => edit(s)}>
+                    <Rss />
+                    {i ? "Go 官方博客" : "Pi Releases"}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
         )}
       </main>
       {panel && (
@@ -711,13 +818,22 @@ function App() {
         />
       )}
       {editingSource && (
-        <SourceEditor initial={editingSource.expected} hidden={!!ticket}
-          error={error} busy={busy} close={() => { setEditingSource(undefined); warn(""); }}
+        <SourceEditor
+          initial={editingSource.expected}
+          hidden={!!ticket}
+          error={error}
+          busy={busy}
+          close={() => {
+            setEditingSource(undefined);
+            warn("");
+          }}
           preview={async (changes) => {
             wait(true);
             warn("");
             try {
-              confirmTicket(await post("editSource", { ...editingSource, changes }));
+              confirmTicket(
+                await post("editSource", { ...editingSource, changes }),
+              );
             } catch (e) {
               warn(String(e));
             } finally {
@@ -753,9 +869,9 @@ function App() {
             <b>{ticket.name}</b>
             {ticket.edit && <EditSummary preview={ticket.edit} />}
             {!ticket.edit && (
-            <p>
-              {ticket.url} {ticket.selector}
-            </p>
+              <p>
+                {ticket.url} {ticket.selector}
+              </p>
             )}
             {ticket.op === "remove" && (
               <p>停止采集，保留历史情报、收藏和分析。可在「已移除」中恢复。</p>
@@ -820,7 +936,9 @@ function App() {
                   ? "确认彻底删除"
                   : ticket.op === "repair"
                     ? "应用修复并补查"
-                    : ticket.edit ? "确认保存" : "确认操作"}
+                    : ticket.edit
+                      ? "确认保存"
+                      : "确认操作"}
               </button>
             </footer>
             {error && (
@@ -837,6 +955,7 @@ function App() {
             onSubmit={(e) => {
               e.preventDefault();
               void run(preview ? "add" : "preview", {
+                initialLimit,
                 url,
                 minutes,
                 mode,
@@ -976,7 +1095,22 @@ function App() {
                     <Periods />
                   </select>
                 </label>
-                <p>历史文章会标为已读。</p>
+                <label>
+                  首次收录条数
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    required
+                    value={initialLimit || ""}
+                    onChange={(e) => setInitialLimit(+e.target.value)}
+                  />
+                </label>
+                <p>
+                  发现 {preview.total} 条，首次最多收录{" "}
+                  {Math.min(preview.total, Math.max(0, initialLimit), 30)}{" "}
+                  条，标为已读。上限 30 条，后续只收录新增消息。
+                </p>
               </>
             )}
             {error && <p role="alert">{error}</p>}
@@ -990,85 +1124,41 @@ function App() {
   );
 }
 function Periods({ current = 30 }: { current?: number }) {
-  return [...new Set([5, 15, 30, 60, 120, 360, 1440, current])].sort((a,b) => a-b).map((m) => (
-    <option key={m} value={m}>
-      每 {m} 分钟
-    </option>
-  ));
+  return [...new Set([5, 15, 30, 60, 120, 360, 1440, current])]
+    .sort((a, b) => a - b)
+    .map((m) => (
+      <option key={m} value={m}>
+        每 {m} 分钟
+      </option>
+    ));
 }
-function Preferences({
+function AnalysisBudget({
   settings,
-  sources,
-  groups,
   error,
   busy,
   close,
   save,
 }: {
   settings: typeof defaults;
-  sources: Source[];
-  groups: string[];
   error: string;
   busy: boolean;
   close: () => void;
   save: (data: object) => void;
 }) {
-  const [scope, pick] = useState("global"),
-    [pref, set] = useState(settings.prefs.global ?? emptyPref),
-    [enabled, enable] = useState(settings.enabled),
+  const [enabled, enable] = useState(settings.enabled),
     [cap, limit] = useState(settings.cap);
   return (
     <div className="veil">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          save({ scope, ...pref, value: enabled, cap });
+          save({ value: enabled, cap });
         }}
       >
-        <button type="button" aria-label="关闭偏好" onClick={close}>
+        <button type="button" aria-label="关闭额度设置" onClick={close}>
           <X />
         </button>
-        <h2>关注偏好</h2>
-        <label>
-          编辑范围
-          <select
-            value={scope}
-            onChange={(e) => {
-              pick(e.target.value);
-              set(settings.prefs[e.target.value] ?? emptyPref);
-            }}
-          >
-            <option value="global">全局</option>
-            {groups.map((g) => (
-              <option key={g} value={"group:" + g}>
-                分组 · {g}
-              </option>
-            ))}
-            {sources.map((s) => (
-              <option key={s.id} value={"source:" + s.id}>
-                来源 · {s.name} {s.selector}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p>
-          逐项优先使用来源、分组、全局规则。留空继承上一级。修改后对下次分析生效。
-        </p>
-        <textarea
-          aria-label="关注重点"
-          rows={3}
-          maxLength={1500}
-          value={pref.focus}
-          placeholder="例如，重点关注模型降价、插件接口变更"
-          onChange={(e) => set({ ...pref, focus: e.target.value })}
-        />
-        <textarea
-          aria-label="必报词"
-          maxLength={500}
-          value={pref.must}
-          placeholder="必报词，每行一个，命中标为重要"
-          onChange={(e) => set({ ...pref, must: e.target.value })}
-        />
+        <h2>自动分析与额度</h2>
         <label>
           自动分析新增和修订（全局）
           <input
@@ -1094,7 +1184,7 @@ function Preferences({
         </p>
         {error && <p role="alert">{error}</p>}
         <button className="primary" disabled={busy}>
-          保存偏好
+          保存设置
         </button>
       </form>
     </div>
@@ -1126,6 +1216,12 @@ function Assist({
     actions: { ticket?: Ticket; label: string; id: number; status: string }[];
   }>({ turns: [], actions: [] });
   const [reload, bump] = useState(0);
+  const [submitted, submit] = useState(""),
+    [tools, tool] = useState(""),
+    [showHistory, toggleHistory] = useState(false),
+    [info, toggleInfo] = useState(false);
+  const thread = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     let current = true;
     localStorage.setItem("radar-session", session);
@@ -1137,6 +1233,10 @@ function Assist({
         if (current) {
           setSessions(list);
           setHistory(data);
+          if (data.turns.length && data.turns.at(-1).answer === answer) {
+            submit("");
+            append("");
+          }
         }
       })
       .catch(() => {
@@ -1147,6 +1247,11 @@ function Assist({
     };
   }, [session, revision, reload]);
   function change(id: string) {
+    submit("");
+    tool("");
+    setStatus("");
+    toggleHistory(false);
+    toggleInfo(false);
     setHistory({ turns: [], actions: [] });
     switchTo(id);
     append("");
@@ -1181,6 +1286,9 @@ function Assist({
     }
   }
   async function ask() {
+    if (!q.trim() || job) return;
+    submit(q.trim());
+    tool("");
     const ctrl = new AbortController();
     setJob(ctrl);
     append("");
@@ -1208,7 +1316,7 @@ function Assist({
         for (const part of parts) {
           const data = JSON.parse(part.slice(6));
           if (data.url) suggest(data.url);
-          if (data.tool) append((v) => v + "\n· " + data.tool + "\n");
+          if (data.tool) tool(data.tool);
           if (data.delta) append((v) => v + data.delta);
         }
       }
@@ -1219,110 +1327,230 @@ function Assist({
       bump((n) => n + 1);
     }
   }
+  const last = history.turns.at(-1);
+  const empty = !last && !submitted;
+  const recent = (last?.question ?? "") + " " + (last?.answer ?? "");
+  const pending = history.actions.find((a) => a.ticket)?.ticket;
+  const hint = pending
+    ? "这项修改会影响哪些消息和历史记录？"
+    : /失败|异常|超时|错误/.test(recent)
+      ? "根据最近的检查记录，哪些问题需要我处理？"
+      : /订阅|消息源|采集/.test(recent)
+        ? "帮我找出最近检查失败或长时间没有更新的订阅。"
+        : /发布|更新|重要|总结|情报/.test(recent)
+          ? "从刚才的消息里选出最值得关注的一条，说明理由并附原文链接。"
+          : last
+            ? "把刚才的结论整理成三条行动建议。"
+            : "帮我总结最近值得关注的科技动态。";
+  const suggestion =
+    !job && (!q.trim() || (hint.startsWith(q) && hint !== q)) ? hint : "";
+  const accept = (text: string) => {
+    type(text);
+    composer.current?.focus();
+  };
+  useEffect(() => {
+    const el = thread.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [history, answer, submitted]);
   return (
     <aside className="agent">
-      <button
-        onClick={() => {
-          job?.abort();
-          close();
-        }}
-      >
-        <X />
-        关闭
-      </button>
-      <h2>雷达助手</h2>
-      <small>Pi · ZLHub</small>
-      <button disabled={!!job} onClick={() => change(crypto.randomUUID())}>
-        新建会话
-      </button>
-      <select
-        disabled={!!job}
-        aria-label="历史会话"
-        value={session}
-        onChange={(e) => change(e.target.value)}
-      >
-        {!sessions.some((s) => s.session === session) && (
-          <option value={session}>新会话</option>
-        )}
-        {sessions.map((s) => (
-          <option key={s.session} value={s.session}>
-            {s.title}
-          </option>
-        ))}
-      </select>
-      {history.turns.map((t, i) => (
-        <div key={i}>
-          <b>{t.question}</b>
-          <p className="full">{t.answer}</p>
-          <small>{t.status}</small>
-        </div>
-      ))}
-      {history.actions.map((a, i) =>
-        a.ticket ? (
-          <button key={a.ticket.token} onClick={() => onTicket(a.ticket!)}>
-            {a.label} · {a.ticket.name} · 待确认
-          </button>
-        ) : (
-          <p key={i}>
-            {a.label} #{a.id} · {a.status}
-          </p>
-        ),
+      <div className="chatBar">
+        <Sparkles />
+        <b>雷达助手</b>
+        <button
+          title="新建会话"
+          aria-label="新建会话"
+          disabled={!!job}
+          onClick={() => change(crypto.randomUUID())}
+        >
+          <SquarePen />
+        </button>
+        <button
+          title="历史会话"
+          aria-label="切换会话"
+          aria-expanded={showHistory}
+          onClick={() => toggleHistory(!showHistory)}
+        >
+          <History />
+        </button>
+        <button
+          title="模型设置"
+          aria-label="模型信息"
+          aria-expanded={info}
+          onClick={() => toggleInfo(!info)}
+        >
+          <Settings2 />
+        </button>
+        <button
+          aria-label="关闭"
+          onClick={() => {
+            job?.abort();
+            close();
+          }}
+        >
+          <X />
+        </button>
+      </div>
+      {showHistory && (
+        <select
+          disabled={!!job}
+          aria-label="历史会话"
+          value={session}
+          onChange={(e) => change(e.target.value)}
+        >
+          {!sessions.some((s) => s.session === session) && (
+            <option value={session}>新会话</option>
+          )}
+          {sessions.map((s) => (
+            <option key={s.session} value={s.session}>
+              {s.title}
+            </option>
+          ))}
+        </select>
       )}
-      {configured ? (
-        <>
+      {info && (
+        <div className="chatInfo">
+          <b>Pi · ZLHub</b>
           <p>
-            查询订阅、诊断异常或申请修复。修复会将公开网页结构及历史样例发给
-            ZLHub，并消耗模型额度。
+            提问会发送问题和相关上下文。修复时会发送公开页面片段与历史样例，并消耗模型额度。
           </p>
-          <button disabled={status === "查询中…"} onClick={inspect}>
-            检查模型能力
-          </button>
-          <small role="status">{status}</small>
-          <textarea
-            value={q}
-            onChange={(e) => type(e.target.value)}
-            placeholder="最近有哪些来源采集失败？"
-          />
-          {job ? (
-            <>
-              <button
-                disabled={!q.trim()}
-                onClick={async () => {
-                  try {
-                    await post("steer", { session, text: q });
-                    type("");
-                  } catch (e) {
-                    setStatus(String(e));
-                  }
-                }}
-              >
-                追加指令
-              </button>
-              <button onClick={() => job.abort()}>
-                <Square />
-                停止
-              </button>
-            </>
-          ) : (
-            <button disabled={!q.trim()} className="primary" onClick={ask}>
-              <ArrowUp />
-              发送
+          {configured && (
+            <button disabled={status === "查询中…"} onClick={inspect}>
+              检查模型能力
             </button>
           )}
-          <p style={{ whiteSpace: "pre-wrap" }}>
-            {job ||
-            !history.turns.length ||
-            answer !== history.turns.at(-1)?.answer
-              ? answer
-              : ""}
-          </p>
-          {proposal && <button onClick={() => edit(proposal)}>预览订阅</button>}
-        </>
+        </div>
+      )}
+      {status && <small role="status">{status}</small>}
+      <div className="chatThread" ref={thread}>
+        {empty && (
+          <div className="chatWelcome">
+            <Radar />
+            <h3>从订阅到洞察，少翻几页。</h3>
+            {configured &&
+              [
+                "今天有哪些重要更新？",
+                "哪些消息源最近采集失败了？",
+                "帮我整理现有订阅分组",
+              ].map((text) => (
+                <button key={text} onClick={() => accept(text)}>
+                  {text}
+                  <CornerDownLeft />
+                </button>
+              ))}
+          </div>
+        )}
+        {history.turns.map((t, i) => (
+          <div key={i} className="chatTurn">
+            <div className="chatQuestion">{t.question}</div>
+            <div className="chatAnswer">{t.answer}</div>
+            {t.status !== "完成" && <small>{t.status}</small>}
+          </div>
+        ))}
+        {submitted && (
+          <div className="chatTurn">
+            <div className="chatQuestion">{submitted}</div>
+            {job && (
+              <small>{tools ? "正在使用工具 · " + tools : "正在思考…"}</small>
+            )}
+            <div className="chatAnswer">{answer}</div>
+          </div>
+        )}
+        {history.actions.map((a, i) =>
+          a.ticket ? (
+            <button
+              className="chatAction"
+              key={a.ticket.token}
+              onClick={() => onTicket(a.ticket!)}
+            >
+              {a.label} · {a.ticket.name} · 待确认
+            </button>
+          ) : (
+            <small className="chatAudit" key={i}>
+              {a.label} #{a.id} · {a.status}
+            </small>
+          ),
+        )}
+        {proposal && (
+          <button className="chatAction" onClick={() => edit(proposal)}>
+            预览订阅
+          </button>
+        )}
+      </div>
+      {configured ? (
+        <div className="chatBottom">
+          {suggestion && (
+            <button className="chatHint" onClick={() => accept(suggestion)}>
+              <span>{suggestion}</span>
+              <kbd>Tab</kbd>
+            </button>
+          )}
+          <div className="composer">
+            <textarea
+              ref={composer}
+              rows={2}
+              aria-label="给雷达助手发消息"
+              value={q}
+              placeholder={
+                job ? "补充指令…" : "问消息、查订阅，或描述你想做的事…"
+              }
+              onChange={(e) => type(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.nativeEvent.isComposing ||
+                  e.shiftKey ||
+                  e.ctrlKey ||
+                  e.metaKey ||
+                  e.altKey
+                )
+                  return;
+                if (e.key === "Tab" && suggestion) {
+                  e.preventDefault();
+                  accept(suggestion);
+                }
+                if (e.key === "Enter" && !job) {
+                  e.preventDefault();
+                  void ask();
+                }
+              }}
+            />
+            <div className="composerTools">
+              <small>Shift + Enter 换行</small>
+              {job ? (
+                <>
+                  <button
+                    disabled={!q.trim()}
+                    onClick={async () => {
+                      try {
+                        await post("steer", { session, text: q });
+                        type("");
+                      } catch (e) {
+                        setStatus(String(e));
+                      }
+                    }}
+                  >
+                    追加指令
+                  </button>
+                  <button aria-label="停止" onClick={() => job.abort()}>
+                    <Square />
+                  </button>
+                </>
+              ) : (
+                <button
+                  aria-label="发送"
+                  title="发送"
+                  className="primary"
+                  disabled={!q.trim()}
+                  onClick={ask}
+                >
+                  <ArrowUp />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       ) : (
-        <p>
-          尚未配置 ZLHub。请在服务端 .env
-          中设置服务地址、模型和密钥，再重启服务。
-        </p>
+        <p>尚未配置 ZLHub。请在 .env 中设置模型和密钥后重启服务。</p>
       )}
     </aside>
   );

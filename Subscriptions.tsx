@@ -109,7 +109,7 @@ export function Subscriptions({
             source.name +
             "」移至「" +
             (category || "未分组") +
-            "」？这会改变继承的分组偏好。",
+            "」？此来源的关注偏好会保留。",
         )
       )
         return;

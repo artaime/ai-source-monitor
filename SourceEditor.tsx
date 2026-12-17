@@ -173,16 +173,17 @@ export function SourceEditor({
             关注重点
             <textarea
               rows={2}
-              placeholder="留空继承分组或全局偏好"
+              placeholder="仅对此来源生效"
               maxLength={1500}
               {...field("focus")}
             />
           </label>
           <label>
             必报词
-            <input
+            <textarea
+              rows={2}
               maxLength={500}
-              placeholder="留空继承上级设置"
+              placeholder="每行一个必报词"
               {...field("must")}
             />
           </label>

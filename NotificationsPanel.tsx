@@ -138,7 +138,7 @@ export function Notifications({
           </p>
           {!data.reports.length && (
             <div className="noticeCard">
-              暂无简报。首次订阅的历史内容不纳入简报。请在关注偏好中开启自动分析，或手动分析新增消息。
+              暂无简报。首次订阅的历史内容不纳入简报。请在「消息源 → 自动分析与额度」开启自动分析，或手动分析新增消息。
             </div>
           )}
           {data.reports.map((r, i) => (

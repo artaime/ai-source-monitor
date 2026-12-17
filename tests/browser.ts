@@ -114,8 +114,13 @@ try {
     await click("情报中心");
     await click("Pi Releases");
     await click("预览来源");
+    assert.equal(await page.getByLabel("首次收录条数").inputValue(), "5");
+    await page
+      .getByPlaceholder("此来源重点关注什么？")
+      .fill("重点关注插件协议");
     await click("确认订阅");
     await page.locator("article").first().waitFor();
+    assert.equal(await page.locator("article").count(), 5);
     console.log("articles", await page.locator("article").count());
     let finish!: () => void;
     const hold = new Promise<void>((resolve) => (finish = resolve));
@@ -160,18 +165,12 @@ try {
         ),
     );
     await page.evaluate(() => scrollTo(0, 0));
-    await click("关注偏好");
-    await page.getByLabel("关注重点").fill("重点关注插件协议");
-    await click("保存偏好");
-    await page.locator(".veil").waitFor({ state: "hidden" });
     await page.reload();
     await page.locator("article").first().waitFor();
-    await click("关注偏好");
     assert.equal(
-      await page.getByLabel("关注重点").inputValue(),
-      "重点关注插件协议",
+      await page.getByRole("button", { name: "关注偏好" }).count(),
+      0,
     );
-    await click("关闭偏好");
     if (process.env.RADAR_TEST_AI === "1") {
       page.once("dialog", (dialog) => dialog.accept());
       await click("AI 分析");
@@ -212,6 +211,10 @@ try {
     await click("消息源");
     await click("编辑消息源");
     const editor = page.getByRole("dialog", { name: "编辑消息源" });
+    assert.equal(
+      await editor.getByLabel("关注重点").inputValue(),
+      "重点关注插件协议",
+    );
     await editor.getByLabel("来源名称").fill("Pi 发布动态");
     await editor.getByLabel("检查周期").fill("75");
     await click("预览修改");
@@ -284,6 +287,10 @@ try {
     await page.locator("article").first().waitFor();
     assert.ok((await page.locator("article").count()) > 0);
     await click("消息源");
+    assert.equal(await page.locator(".sourceGroup").count(), 2);
+    await page.getByRole("button",{name:"分组展示",exact:true}).click();
+    assert.equal(await page.locator(".sourceGroup").count(), 0);
+    await page.getByRole("button",{name:"分组展示",exact:true}).click();
     await page.getByLabel("按分组筛选").selectOption("开发工具");
     assert.equal(await page.locator("article").count(), 1);
     assert.match(await page.locator("article").innerText(), /静态列表/);
@@ -310,8 +317,49 @@ try {
     assert.ok(
       await page.evaluate(() => document.documentElement.scrollWidth <= 390),
     );
+    if (process.env.RADAR_TEST_AGENT !== "1") {
+      await page.route("**/api/data?*", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({
+          json: { ...(await response.json()), configured: true },
+        });
+      });
+      await page.reload();
+      await page.locator("article").first().waitFor();
+    }
     await click("助手");
     await page.getByText("雷达助手").waitFor();
+    const input = page.getByLabel("给雷达助手发消息");
+    await input.press("Tab");
+    assert.match(await input.inputValue(), /总结/);
+    await input.fill("");
+    if (process.env.RADAR_TEST_AGENT !== "1") {
+      await page.route("**/api/ask", (route) =>
+        route.fulfill({
+          contentType: "text/event-stream",
+          body: 'data: {"delta":"发现采集失败"}\n\n',
+        }),
+      );
+      await page.route("**/api/history", (route) =>
+        route.fulfill({
+          json: {
+            actions: [],
+            turns: [
+              {
+                question: "哪些订阅有问题？",
+                answer: "发现采集失败",
+                status: "完成",
+              },
+            ],
+          },
+        }),
+      );
+      await input.fill("哪些订阅有问题？");
+      await input.press("Enter");
+      await page.locator(".chatHint").filter({ hasText: "检查记录" }).waitFor();
+      await input.press("Tab");
+      assert.match(await input.inputValue(), /检查记录/);
+    }
     if (process.env.RADAR_TEST_AGENT === "1") {
       const panel = page.locator(".agent");
       await panel
@@ -330,6 +378,7 @@ try {
       await panel.getByText(/已拒绝/).waitFor();
       await click("新建会话");
       assert.equal(await panel.getByText(/已拒绝/).count(), 0);
+      await click("切换会话");
       await page.getByLabel("历史会话").selectOption({ index: 1 });
       await panel.getByText(/已拒绝/).waitFor();
       await panel.getByRole("button", { name: "关闭" }).click();

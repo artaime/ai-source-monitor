@@ -34,7 +34,7 @@ test("移除保留历史、收藏、分析和偏好，恢复后继续采集", as
   assert.equal(db.sources().length, 0);
   assert.equal(db.articles()[0].star, 1);
   assert.equal(db.articles()[0].result?.level, "精选");
-  assert.equal(db.rank.resolve(1, "").focus, "我的偏好");
+  assert.equal(db.rank.resolve(1).focus, "我的偏好");
   const restore = db.manage.propose(id, "restore", "page");
   db.manage.decide(restore.token, "page", true);
   await db.check(db.sources()[0]);
@@ -59,7 +59,7 @@ test("彻底删除独有数据，保留共享文章和反馈，二次确认不�
   db.manage.decide(t.token, "a", true, "彻底删除");
   assert.throws(() => db.manage.decide(t.token, "a", true, "彻底删除"));
   assert.equal(db.sources().length, 1);
-  assert.equal(db.rank.resolve(1, "").focus, "");
+  assert.equal(db.rank.resolve(1).focus, "");
   assert.equal(db.articles().length, 2);
   const kept = db.articles().find((a) => a.title === "shared")!;
   assert.deepEqual(kept.origins, [2]);

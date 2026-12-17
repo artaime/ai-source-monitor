@@ -38,13 +38,15 @@ export function ranking(db: DatabaseSync, analyze = classify) {
       db.prepare("SELECT used FROM limits WHERE day=?").get(day())?.used ?? 0,
     );
     const prefs: Record<string, Preference> = {};
-    for (const p of db.prepare("SELECT * FROM prefs").all())
+    for (const p of db
+      .prepare("SELECT * FROM prefs WHERE scope LIKE 'source:%'")
+      .all())
       prefs[String(p.scope)] = { focus: String(p.focus), must: String(p.must) };
     return { enabled: !!enabled, cap: Number(cap), used, prefs };
   }
   function preference(scope: string, p: Preference) {
     if (
-      !/^(global|group:.+|source:\d+)$/.test(scope) ||
+      !/^source:\d+$/.test(scope) ||
       scope.length > 100 ||
       typeof p?.focus !== "string" ||
       p.focus.length > 1500 ||
@@ -61,17 +63,8 @@ export function ranking(db: DatabaseSync, analyze = classify) {
         p.must.trim(),
       );
   }
-  function resolve(id: number, category: string) {
-    const { prefs } = settings();
-    const list = [
-      prefs["source:" + id],
-      prefs["group:" + category],
-      prefs.global,
-    ].filter(Boolean);
-    return {
-      focus: list.find((p) => p.focus)?.focus ?? "",
-      must: list.find((p) => p.must)?.must ?? "",
-    };
+  function resolve(id: number) {
+    return settings().prefs["source:" + id] ?? { focus: "", must: "" };
   }
   function budget(enabled: boolean, cap: number) {
     if (
@@ -199,14 +192,9 @@ export function ranking(db: DatabaseSync, analyze = classify) {
     if (![-1, 0, 1].includes(value)) throw Error("反馈无效");
     db.prepare("UPDATE ranks SET feedback=? WHERE article=?").run(value, id);
   }
-  async function preview(item: Sample, category: string, p: Preference) {
-    const base = resolve(0, category);
+  async function preview(item: Sample, p: Preference) {
     consume();
-    return analyze(
-      item,
-      { focus: p.focus || base.focus, must: p.must || base.must },
-      false,
-    );
+    return analyze(item, p, false);
   }
   async function run(id: number) {
     const row = db
@@ -222,7 +210,7 @@ export function ranking(db: DatabaseSync, analyze = classify) {
     try {
       const result = await analyze(
         row as unknown as Article,
-        resolve(Number(row.source), String(row.category)),
+        resolve(Number(row.source)),
         row.mode === "auto" || row.mode === "list",
       );
       db.prepare(

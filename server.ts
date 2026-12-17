@@ -57,6 +57,7 @@ app.get("/api/sessions", () => db.manage.sessions());
 app.get("/api/notifications", () => db.notify.view());
 let supportsTools: boolean | null | undefined;
 type Input = {
+  initialLimit?: number;
   changes: Partial<import("./management.ts").SourceEdit>;
   expected: import("./management.ts").SourceEdit;
   channelId?: number;
@@ -71,7 +72,6 @@ type Input = {
   page: string;
   source: number;
   article: number;
-  scope: string;
   focus: string;
   must: string;
   cap: number;
@@ -155,16 +155,10 @@ app.post<{ Body: Input; Params: { action: string } }>(
       focus: String(req.body.focus ?? "").slice(0, 1500),
       must: String(req.body.must ?? "").slice(0, 500),
     };
-    if (["preferences", "feedback", "analyze", "sample"].includes(action)) {
+    if (["budget", "feedback", "analyze", "sample"].includes(action)) {
       try {
-        if (action === "preferences") {
-          if (
-            !/^(global|group:.+|source:\d+)$/.test(req.body.scope) ||
-            req.body.scope.length > 100
-          )
-            throw Error("偏好范围无效");
+        if (action === "budget") {
           db.rank.budget(value, req.body.cap);
-          db.rank.preference(req.body.scope, pref);
         }
         if (action === "feedback") db.rank.feedback(id, req.body.feedback);
         if (action === "analyze" || action === "sample") {
@@ -176,7 +170,6 @@ app.post<{ Body: Input; Params: { action: string } }>(
                 summary: String(req.body.summary),
                 address: "",
               },
-              category,
               pref,
             );
           await db.rank.run(id);
@@ -244,10 +237,23 @@ app.post<{ Body: Input; Params: { action: string } }>(
           throw Error("此来源已移除，请在消息源的「已移除」列表中恢复订阅");
         const feed = await collect(address, rule);
         if (action === "preview")
-          return { ...feed, items: feed.items.slice(0, 3) };
+          return {
+            ...feed,
+            total: feed.items.length,
+            items: feed.items.slice(0, 3),
+          };
         if (!Number.isInteger(minutes) || minutes < 5 || minutes > 10080)
           throw Error("检查周期无效");
-        const key = db.save(feed, address, minutes, undefined, rule, category);
+        const key = db.save(
+          feed,
+          address,
+          minutes,
+          undefined,
+          rule,
+          category,
+          false,
+          req.body.initialLimit,
+        );
         db.rank.preference("source:" + key, pref);
       } catch (e) {
         return res

@@ -7,6 +7,36 @@ const feed = (url: string, title = "测试", uid = url) => ({
   items: [{ title, summary: "", address: url, uid, published: null }],
 });
 const item = feed("https://news.example.org/a?utm_source=feed");
+test("首次默认仅收录最新五条，后续轮询不回填历史，允许一至三十条", async (t) => {
+  const batch = (size: number) => ({
+    name: "历史订阅",
+    items: Array.from({ length: size }, (_, i) => ({
+      ...feed("https://example.org/" + i).items[0],
+      published: 1000 + i,
+    })),
+  });
+  const db = openStore(":memory:", async () => batch(1471));
+  t.after(() => db.close());
+  db.rank.budget(true, 10);
+  db.save(batch(1470), "one", 30);
+  assert.deepEqual(
+    db.articles().map((a) => a.published),
+    [2469, 2468, 2467, 2466, 2465],
+  );
+  await db.check(db.sources()[0]);
+  await db.check(db.sources()[0]);
+  assert.equal(db.articles().length, 6);
+  assert.equal(db.articles().filter((a) => a.state === "待分析").length, 1);
+  assert.equal(db.rank.counts()?.unread, 1);
+  for (const n of [0, -1, 31, 2.5])
+    assert.throws(
+      () =>
+        db.save(batch(40), "invalid", 30, undefined, undefined, "", false, n),
+      /首次/,
+    );
+  const id = db.save(batch(40), "two", 30, undefined, undefined, "", false, 30);
+  assert.equal(db.articles({ source: id }).length, 30);
+});
 test("手动分析可并发，单篇重复请求不扣额度，期间仍可收藏和标记已读", async (t) => {
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => (finish = resolve));
@@ -46,13 +76,27 @@ test("来源、收藏、分组和未读先筛选再截取，保留跨来源合�
       {
         name: "大批量来源",
         items: Array.from(
-          { length: 501 },
+          { length: 5 },
           (_, i) => feed("https://news.example.org/new/" + i).items[0],
         ),
       },
       "bulk",
       30,
     );
+    db.save(
+      {
+        name: "大批量来源",
+        items: Array.from(
+          { length: 496 },
+          (_, i) => feed("https://news.example.org/new/" + (5 + i)).items[0],
+        ),
+      },
+      "bulk",
+      30,
+      3,
+    );
+    for (const a of db.articles({ source: 3, limit: 501 }))
+      db.mark(a.id, "seen", true);
     assert.equal(db.articles().length, 500);
     assert.ok(!db.articles().some((a) => a.id === 1));
     for (const scope of [
@@ -94,19 +138,20 @@ test("相同原文跨来源合并，已读和收藏同步，保留有意义的�
   assert.equal(db.articles().find((x) => x.star)?.feedback, -1);
   db.close();
 });
-test("三级偏好按字段继承，自动分析不处理基线和重复条目，超额保留任务", async () => {
+test("偏好仅对单个来源生效，自动分析不处理基线和重复条目，超额保留任务", async () => {
   let calls = 0;
   const db = openStore(":memory:", undefined, async (_, p) => {
     calls++;
-    assert.deepEqual(p, { focus: "来源", must: "分组" });
+    assert.deepEqual(p, { focus: "来源", must: "" });
     return result;
   });
   const r = db.rank;
-  r.preference("global", { focus: "全局", must: "默认" });
-  r.preference("group:技术", { focus: "分组", must: "分组" });
+  assert.throws(() => r.preference("global", { focus: "全局", must: "默认" }));
+  assert.throws(() =>
+    r.preference("group:技术", { focus: "分组", must: "分组" }),
+  );
   r.preference("source:1", { focus: "来源", must: "" });
-  assert.equal(r.resolve(3, "").focus, "全局");
-  assert.equal(r.resolve(2, "技术").focus, "分组");
+  assert.equal(r.resolve(2).focus, "");
   r.budget(true, 0);
   db.save(item, "one", 30);
   db.group(1, "技术");

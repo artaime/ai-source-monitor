@@ -30,6 +30,7 @@ app.get("/api/sessions", () => db.manage.sessions());
 app.get("/api/notifications", () => db.notify.view());
 let supportsTools: boolean | null | undefined;
 type Input = {
+  channelId?: number;
   time: string;
   daily: boolean;
   level: string;
@@ -69,13 +70,21 @@ app.post<{ Body: Input; Params: { action: string } }>(
     if (typeof session !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(session))
       return res.code(400).send({ message: "会话无效" });
     try {
+      if (action === "reportTime") {
+        db.notify.setTime(req.body.time);
+        return db.notify.view();
+      }
       if (action === "notifications") {
+        if (req.body.channelId === undefined) throw Error("请刷新页面后再保存");
         await db.notify.configure(req.body);
         return db.notify.view();
       }
       if (action === "testHook" || action === "retryHook") {
-        if (action === "testHook") db.notify.test();
-        else db.notify.retry(id, value);
+        if (action === "testHook") {
+          if (!Number.isSafeInteger(req.body.channelId))
+            throw Error("请选择通知渠道");
+          db.notify.test(req.body.channelId);
+        } else db.notify.retry(id, value);
         await db.notify.work();
         return db.notify.view();
       }

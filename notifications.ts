@@ -6,6 +6,8 @@ import type { Verdict } from "./analysis.ts";
 import { isDingTalk, sign, dingMessage } from "./dingtalk.ts";
 
 type Options = {
+  channelId?: number;
+  name?: string;
   time: string;
   level: string;
   daily: boolean;
@@ -79,17 +81,8 @@ export function notifications(
  CREATE INDEX IF NOT EXISTS events_ready ON events(ready);
  CREATE TABLE IF NOT EXISTS reports(start INTEGER,stop INTEGER PRIMARY KEY,missing TEXT);
  CREATE TABLE IF NOT EXISTS deliveries(id INTEGER PRIMARY KEY,kind TEXT,ref INTEGER,token TEXT UNIQUE,state TEXT DEFAULT '待发送',tries INTEGER DEFAULT 0,due INTEGER,updated INTEGER,status INTEGER);
- CREATE UNIQUE INDEX IF NOT EXISTS delivery_once ON deliveries(kind,ref) WHERE kind!='测试';
+
  CREATE INDEX IF NOT EXISTS delivery_queue ON deliveries(state,due);
- CREATE TRIGGER IF NOT EXISTS record_result AFTER UPDATE OF result ON ranks
- WHEN NEW.fresh=1 AND NEW.feedback!=-1 AND json_extract(NEW.result,'$.level') IN ('重要','精选')
- BEGIN
- INSERT OR IGNORE INTO events(key,version,ready,title,address,result)
- SELECT NEW.key,NEW.version,notification_time(),a.title,a.address,NEW.result FROM articles a JOIN sources s ON s.id=a.source WHERE a.id=NEW.article AND s.removed=0;
- INSERT OR IGNORE INTO deliveries(kind,ref,token,due,updated)
- SELECT '提醒',e.id,hex(randomblob(16)),e.ready,e.ready FROM events e CROSS JOIN delivery_settings d
- WHERE changes()=1 AND e.key=NEW.key AND e.version=NEW.version AND d.url<>'' AND (d.level='精选' OR d.level=json_extract(e.result,'$.level'));
- END;
  CREATE TRIGGER IF NOT EXISTS forget_events AFTER DELETE ON ranks BEGIN DELETE FROM events WHERE key=OLD.key; END;
  UPDATE deliveries SET state='结果未知' WHERE state='发送中';`);
   if (
@@ -111,10 +104,46 @@ export function notifications(
       .some((c) => c.name === "testId")
   )
     db.exec("ALTER TABLE delivery_settings ADD COLUMN testId INTEGER");
-  db.exec(`CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.kind='测试'
-    BEGIN UPDATE delivery_settings SET testId=NEW.id; END;`);
-  function settings() {
-    return db.prepare("SELECT * FROM delivery_settings").get() as {
+  if (
+    !db
+      .prepare("PRAGMA table_info(deliveries)")
+      .all()
+      .some((c) => c.name === "channelId")
+  )
+    db.exec(`BEGIN;
+ ALTER TABLE delivery_settings ADD COLUMN name TEXT DEFAULT '';
+ UPDATE delivery_settings SET name=CASE WHEN url LIKE 'https://oapi.dingtalk.com/%' THEN '钉钉群机器人' ELSE 'Webhook' END WHERE url<>'';
+ ALTER TABLE deliveries ADD COLUMN channelId INTEGER NOT NULL DEFAULT 1;
+ DROP INDEX IF EXISTS delivery_once;
+ DROP TRIGGER IF EXISTS record_result;
+ DROP TRIGGER IF EXISTS remember_test;
+ CREATE UNIQUE INDEX delivery_once ON deliveries(channelId,kind,ref) WHERE kind!='测试';
+ COMMIT;`);
+  db.exec(` CREATE TRIGGER IF NOT EXISTS record_result AFTER UPDATE OF result ON ranks
+ WHEN NEW.fresh=1 AND NEW.feedback!=-1 AND json_extract(NEW.result,'$.level') IN ('重要','精选')
+ BEGIN
+ INSERT OR IGNORE INTO events(key,version,ready,title,address,result)
+ SELECT NEW.key,NEW.version,notification_time(),a.title,a.address,NEW.result FROM articles a JOIN sources s ON s.id=a.source WHERE a.id=NEW.article AND s.removed=0;
+ INSERT OR IGNORE INTO deliveries(kind,ref,token,due,updated,channelId)
+ SELECT '提醒',e.id,hex(randomblob(16)),e.ready,e.ready,d.id FROM events e CROSS JOIN delivery_settings d
+ WHERE changes()=1 AND e.key=NEW.key AND e.version=NEW.version AND d.url<>'' AND (d.level='精选' OR d.level=json_extract(e.result,'$.level'));
+ END;
+CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.kind='测试'
+    BEGIN UPDATE delivery_settings SET testId=NEW.id WHERE id=NEW.channelId; END;`);
+  function activeIds() {
+    return db
+      .prepare("SELECT id FROM delivery_settings WHERE url<>'' ORDER BY id")
+      .all()
+      .map((r) => Number(r.id));
+  }
+  function settings(id = 1) {
+    const row = db
+      .prepare("SELECT * FROM delivery_settings WHERE id=?")
+      .get(id);
+    if (!row) throw Error("通知渠道不存在");
+    return row as {
+      id: number;
+      name: string;
       url: string;
       secret: string;
       keyword: string;
@@ -125,11 +154,11 @@ export function notifications(
       since: number;
     };
   }
-  function enqueue(kind: string, ref: number) {
+  function enqueue(kind: string, ref: number, channelId: number) {
     const t = now();
     db.prepare(
-      "INSERT OR IGNORE INTO deliveries(kind,ref,token,due,updated) VALUES(?,?,?,?,?)",
-    ).run(kind, ref, randomUUID(), t, t);
+      "INSERT OR IGNORE INTO deliveries(kind,ref,token,due,updated,channelId) VALUES(?,?,?,?,?,?)",
+    ).run(kind, ref, randomUUID(), t, t, channelId);
   }
   function schedule() {
     const cfg = settings(),
@@ -150,8 +179,11 @@ export function notifications(
           stop,
           JSON.stringify(missing),
         );
-        if (cfg.url && cfg.daily && items(cfg.cursor, stop, cfg.since).length)
-          enqueue("简报", stop);
+        for (const id of activeIds()) {
+          const channel = settings(id);
+          if (channel.daily && items(cfg.cursor, stop, channel.since).length)
+            enqueue("简报", stop, id);
+        }
       }
       db.prepare("UPDATE delivery_settings SET cursor=?").run(stop);
       db.exec("COMMIT");
@@ -165,12 +197,12 @@ export function notifications(
       `UPDATE events SET indexedOnly=1 WHERE ready>=? AND ready<? AND EXISTS (SELECT 1 FROM deliveries WHERE kind='提醒' AND ref=events.id AND state='已受理')`,
     ).run(start, stop);
   }
-  function items(start: number, stop: number, since = 0) {
+  function items(start: number, stop: number, since = 0, channelId = 0) {
     return db
       .prepare(
-        `SELECT e.* FROM events e JOIN ranks r ON r.key=e.key WHERE ready>=? AND ready<? AND e.id>? AND r.feedback!=-1 ORDER BY ready DESC`,
+        `SELECT e.*,CASE WHEN ?=0 THEN e.indexedOnly ELSE EXISTS(SELECT 1 FROM deliveries WHERE channelId=? AND kind='提醒' AND ref=e.id AND state='已受理') END AS delivered FROM events e JOIN ranks r ON r.key=e.key WHERE ready>=? AND ready<? AND e.id>? AND r.feedback!=-1 ORDER BY ready DESC`,
       )
-      .all(start, stop, since)
+      .all(channelId, channelId, start, stop, since)
       .map(item);
   }
   function item(e: Record<string, unknown>) {
@@ -178,21 +210,26 @@ export function notifications(
     return {
       title: String(e.title),
       address: String(e.address),
-      indexedOnly: !!e.indexedOnly,
+      indexedOnly: !!(e.delivered ?? e.indexedOnly),
       ...verdict,
     };
   }
-  function report(r: Record<string, unknown>, since = 0) {
+  function report(r: Record<string, unknown>, since = 0, channelId = 0) {
     const start = Number(r.start),
       stop = Number(r.stop);
     return {
       start,
       stop,
       missing: JSON.parse(String(r.missing)) as string[],
-      items: items(start, stop, since),
+      items: items(start, stop, since, channelId),
     };
   }
-  function payload(kind: string, ref: number, first: boolean) {
+  function payload(
+    kind: string,
+    ref: number,
+    first: boolean,
+    channelId: number,
+  ) {
     if (kind === "测试") return { kind, message: "Tech Radar 测试通知" };
     if (kind === "提醒") {
       const e = db
@@ -204,7 +241,7 @@ export function notifications(
     }
     const window = db.prepare("SELECT * FROM reports WHERE stop=?").get(ref)!;
     if (first) markDelivered(Number(window.start), ref);
-    const r = report(window, settings().since);
+    const r = report(window, settings(channelId).since, channelId);
     return r.items.length
       ? {
           kind,
@@ -234,6 +271,7 @@ export function notifications(
           String(row.kind),
           Number(row.ref),
           row.tries === 0,
+          Number(row.channelId),
         );
         if (!body) {
           db.prepare("UPDATE deliveries SET state='已取消' WHERE id=?").run(
@@ -247,7 +285,7 @@ export function notifications(
         let status = 0;
         let code: number | null = null;
         try {
-          const cfg = settings();
+          const cfg = settings(Number(row.channelId));
           const target = new URL(cfg.url);
           const ding = isDingTalk(target);
           if (ding) sign(target, cfg.secret, now());
@@ -309,7 +347,11 @@ export function notifications(
             !u.searchParams.get("access_token")?.trim()
           )
             throw Error();
-          u.searchParams.delete("sign");
+          u.search =
+            "?" +
+            new URLSearchParams({
+              access_token: u.searchParams.get("access_token")!,
+            });
           u.searchParams.delete("timestamp");
         } else await publicEndpoint(u);
         next = u.href;
@@ -317,10 +359,42 @@ export function notifications(
         throw Error("请使用有效的公网 HTTPS Webhook 地址");
       }
     }
-    const old = settings(),
+    const creating = o.channelId === 0;
+    if (o.channelId !== undefined && !Number.isSafeInteger(o.channelId))
+      throw Error("渠道参数无效");
+    const old = creating
+        ? { ...settings(), url: "", name: "", secret: "", keyword: "" }
+        : settings(o.channelId),
       url = o.clear ? "" : next || old.url;
     const changed = url !== old.url;
     const ding = !!url && isDingTalk(new URL(url));
+    if (creating && !ding) throw Error("请填写钉钉机器人 Webhook 地址");
+    if (o.channelId !== undefined && !creating && !old.url)
+      throw Error("该渠道已移除");
+    if (
+      o.channelId !== undefined &&
+      !o.clear &&
+      old.url &&
+      isDingTalk(new URL(old.url)) &&
+      !ding
+    )
+      throw Error("请填写钉钉机器人 Webhook 地址");
+    if (
+      o.name !== undefined &&
+      (typeof o.name !== "string" || !o.name.trim() || o.name.length > 40)
+    )
+      throw Error("请输入 1 至 40 字的通知名称");
+    const name =
+      o.name?.trim() || old.name || (ding ? "钉钉群机器人" : "Webhook");
+    if (
+      url &&
+      db
+        .prepare(
+          "SELECT 1 FROM delivery_settings WHERE url<>'' AND id<>? AND (url=? OR name=?)",
+        )
+        .get(creating ? 0 : old.id, url, name)
+    )
+      throw Error("通知名称或机器人地址已存在");
     if (!o.clear && !ding && (o.secret || o.keyword))
       throw Error("请填写钉钉群机器人 Webhook 地址");
     if (
@@ -342,30 +416,49 @@ export function notifications(
     const last = Number(
       db.prepare("SELECT coalesce(max(id),0) id FROM events").get()!.id,
     );
-    if (changed || old.level !== o.level || !!old.daily !== o.daily) {
+    db.exec("SAVEPOINT configure_channel");
+    try {
+      const id = creating
+        ? Number(
+            db
+              .prepare(
+                "INSERT INTO delivery_settings(url,time,level,daily,cursor,since) VALUES('',?,?,?,?,?)",
+              )
+              .run(o.time, o.level, +o.daily, old.cursor, last).lastInsertRowid,
+          )
+        : old.id;
+      if (changed || old.level !== o.level || !!old.daily !== o.daily) {
+        db.prepare(
+          `UPDATE deliveries SET state='已取消' WHERE channelId=? AND state IN ('待发送','等待重试','结果未知','失败') AND (? OR (kind='提醒' AND ?) OR (kind='简报' AND ?))`,
+        ).run(id, +changed, +(old.level !== o.level), +!o.daily);
+      }
       db.prepare(
-        `UPDATE deliveries SET state='已取消' WHERE state IN ('待发送','等待重试','结果未知','失败') AND (? OR (kind='提醒' AND ?) OR (kind='简报' AND ?))`,
-      ).run(+changed, +(old.level !== o.level), +!o.daily);
+        "UPDATE delivery_settings SET url=?,time=?,level=?,daily=?,since=?,secret=?,keyword=?,testId=CASE WHEN ? THEN NULL ELSE testId END,name=? WHERE id=?",
+      ).run(
+        url,
+        o.time,
+        o.level,
+        +o.daily,
+        changed ? last : old.since,
+        secret,
+        keyword,
+        +(changed || secret !== old.secret || keyword !== old.keyword),
+        name,
+        id,
+      );
+      if (o.channelId === undefined) setTime(o.time);
+      db.exec("RELEASE configure_channel");
+    } catch (e) {
+      db.exec("ROLLBACK TO configure_channel; RELEASE configure_channel");
+      throw e;
     }
-    db.prepare(
-      "UPDATE delivery_settings SET url=?,time=?,level=?,daily=?,since=?,secret=?,keyword=?,testId=CASE WHEN ? THEN NULL ELSE testId END",
-    ).run(
-      url,
-      o.time,
-      o.level,
-      +o.daily,
-      changed ? last : old.since,
-      secret,
-      keyword,
-      +(changed || secret !== old.secret || keyword !== old.keyword),
-    );
   }
-  function lastTest() {
+  function lastTest(id = 1) {
     return db
       .prepare(
-        "SELECT state,updated,status,dingCode FROM deliveries JOIN delivery_settings ON deliveries.id=delivery_settings.testId",
+        "SELECT state,updated,status,dingCode FROM deliveries JOIN delivery_settings ON deliveries.id=delivery_settings.testId WHERE delivery_settings.id=?",
       )
-      .get() as
+      .get(id) as
       | {
           state: string;
           updated: number;
@@ -374,46 +467,55 @@ export function notifications(
         }
       | undefined;
   }
-  function test() {
-    if (!settings().url) throw Error("请先保存 Webhook 地址");
-    if (["待发送", "发送中", "等待重试"].includes(lastTest()?.state ?? ""))
+  function test(id = 1) {
+    if (!settings(id).url) throw Error("请先保存 Webhook 地址");
+    if (["待发送", "发送中", "等待重试"].includes(lastTest(id)?.state ?? ""))
       throw Error("已有测试通知等待投递，请查看投递记录");
-    enqueue("测试", 0);
+    enqueue("测试", 0, id);
   }
   function retry(id: number, confirmed: boolean) {
     if (
-      !settings().url ||
       !db
         .prepare(
-          "UPDATE deliveries SET state='待发送',due=? WHERE id=? AND (state IN ('失败','等待重试') OR (state='结果未知' AND ?))",
+          "UPDATE deliveries SET state='待发送',due=? WHERE channelId IN (SELECT id FROM delivery_settings WHERE url<>'') AND id=? AND (state IN ('失败','等待重试') OR (state='结果未知' AND ?))",
         )
         .run(now(), id, +(confirmed === true)).changes
     )
       throw Error("无法重试，请检查投递状态并确认重复风险");
   }
-  function view() {
-    const { url, time, level, daily, secret, keyword } = settings();
+  function summary(id: number) {
+    const { url, time, level, daily, secret, keyword, name } = settings(id);
     return {
       ding: !!url && isDingTalk(new URL(url)),
       signed: !!secret,
-      lastTest: lastTest(),
+      id,
+      name: name || "钉钉群机器人",
+      lastTest: lastTest(id),
       keyword,
       channel: url ? new URL(url).origin : "",
       time,
       level,
       daily: !!daily,
+    };
+  }
+  function view() {
+    return {
+      ...summary(1),
+      channels: activeIds().map(summary),
       reports: db
         .prepare("SELECT * FROM reports ORDER BY stop DESC LIMIT 30")
         .all()
         .map((r) => report(r)),
       logs: db
         .prepare(
-          `SELECT d.id,d.kind,d.ref,d.state,d.updated,d.status,d.dingCode,d.tries,d.due,e.title
-           FROM deliveries d LEFT JOIN events e ON d.kind='提醒' AND d.ref=e.id
+          `SELECT d.channelId,c.name,d.id,d.kind,d.ref,d.state,d.updated,d.status,d.dingCode,d.tries,d.due,e.title
+           FROM deliveries d JOIN delivery_settings c ON c.id=d.channelId LEFT JOIN events e ON d.kind='提醒' AND d.ref=e.id
            ORDER BY d.updated DESC,d.id DESC LIMIT 100`,
         )
         .all() as unknown as {
         id: number;
+        channelId: number;
+        name: string;
         kind: string;
         ref: number;
         title: string | null;
@@ -426,5 +528,10 @@ export function notifications(
       }[],
     };
   }
-  return { configure, view, work, test, retry };
+  function setTime(time: string) {
+    if (typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
+      throw Error("简报时间无效");
+    db.prepare("UPDATE delivery_settings SET time=?").run(time);
+  }
+  return { configure, view, work, test, retry, setTime };
 }

@@ -234,6 +234,74 @@ test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
   assert.equal(JSON.parse(calls[4].body).kind, "测试");
   f.db.close();
 });
+test("升级保留旧机器人、加签和最近一次测试记录", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE ranks(key,version,fresh,feedback,result);
+    CREATE TABLE delivery_settings(id INTEGER PRIMARY KEY,url,time,level,daily,cursor,since,secret,keyword,testId);
+    INSERT INTO delivery_settings VALUES(1,'https://oapi.dingtalk.com/robot/send?access_token=old','09:15','重要',1,0,0,'SECdemo','科技',3);
+    CREATE TABLE deliveries(id INTEGER PRIMARY KEY,kind,ref,token,state,tries,due,updated,status,dingCode);
+    INSERT INTO deliveries VALUES(3,'测试',0,'uuid','已受理',1,0,1,200,0);
+    CREATE UNIQUE INDEX delivery_once ON deliveries(kind,ref) WHERE kind!='测试';`);
+  const n = notifications(db);
+  const [old] = n.view().channels;
+  assert.equal(old.name, "钉钉群机器人");
+  assert.equal(old.signed, true);
+  assert.equal(old.time, "09:15");
+  assert.equal(old.lastTest?.state, "已受理");
+  assert.equal(n.view().logs[0].channelId, old.id);
+  db.close();
+});
+test("多个机器人独立测试、去重、简报和移除", async () => {
+  const sent: string[] = [];
+  const f = fixture(async (url, _, body) => {
+    sent.push(
+      url.searchParams.get("access_token") +
+        ":" +
+        JSON.parse(body).text.content,
+    );
+    return { status: 200, code: 0 };
+  });
+  const n = f.notify;
+  const one = {
+    ...options,
+    url: "https://oapi.dingtalk.com/robot/send?access_token=one",
+    name: "研发群",
+  };
+  await n.configure(one);
+  const two = {
+    ...one,
+    name: "产品群",
+    channelId: 0,
+    url: one.url.replace("=one", "=two"),
+    level: "关闭",
+  };
+  await n.configure(two);
+  await assert.rejects(n.configure({ ...two, name: "第三群" }), /已存在/);
+  const id = n.view().channels[1].id;
+  n.test(id);
+  await n.work();
+  assert.match(sent[0], /^two:/);
+  assert.equal(n.view().channels[0].lastTest, undefined);
+  f.record(1);
+  f.record(1);
+  await n.work();
+  assert.equal(sent.length, 2);
+  f.at(cutoff);
+  await f.start().work();
+  assert.match(sent[2], /^one:.*每日简报.*已提醒/s);
+  assert.match(sent[3], /^two:.*每日简报.*摘要/s);
+  await n.configure({ ...two, channelId: id, level: "重要", name: "产品中心" });
+  f.record(2);
+  await n.work();
+  assert.equal(sent.length, 6);
+  await n.configure({ ...one, channelId: 1, clear: true });
+  assert.equal(n.view().channels[0].name, "产品中心");
+  f.record(3);
+  await n.work();
+  assert.equal(sent.length, 7);
+  assert.match(sent[6], /^two:/);
+  f.db.close();
+});
 test("钉钉长简报按字节限制保留完整条目", () => {
   const entry = {
     title: "测试",

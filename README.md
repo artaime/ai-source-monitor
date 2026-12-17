@@ -8,7 +8,23 @@ npm run build
 npm start
 ```
 
-浏览器打开 http://127.0.0.1:4617 。点击 Pi Releases 或 Go 官方博客，预览后确认订阅。也可粘贴公开 RSS、Atom 或 GitHub Releases 列表地址。仅在服务运行时检查，默认每 30 分钟一次。首次同步的历史条目标记为已读。页面及助手查询最近入库的 500 条记录。关闭服务后保留 radar.sqlite，备份前请先停服。
+浏览器打开 http://127.0.0.1:4617 。点击 Pi Releases 或 Go 官方博客，预览后确认订阅。也可粘贴公开 RSS、Atom 或 GitHub Releases 列表地址。仅在服务运行时检查，默认每 30 分钟一次。首次同步的历史条目标记为已读。页面及助手查询最近入库的 500 条记录。关闭服务后保留 radar.sqlite。
+
+## 本地备份、恢复与试运行报告
+
+在项目目录执行以下命令。默认读取 `.env` 中的 `RADAR_DB`，未设置时使用 `radar.sqlite`。
+
+| 命令 | 用途 |
+|---|---|
+| `npm run backup` | 在线备份到 backups 下带时间戳的 SQLite 文件 |
+| `npm run backup -- backups/sample.sqlite` | 指定新文件，包含 WAL 中已提交的记录 |
+| `npm run restore -- backups/sample.sqlite restored.sqlite` | 从备份生成独立新库，校验完整性并列出主要表行数 |
+| `npm run report` | 只读查看本机最近七个北京时间自然日的统计，含今天 |
+| `npm run report -- restored.sqlite` | 只读核对恢复副本，不启动采集或投递 |
+
+备份和恢复均拒绝覆盖已有文件。备份含机器人地址、签名密钥和会话，请妥善保管，另行保护 .env。如需切换到恢复库，先停止旧实例，再修改 RADAR_DB 并启动。切换前核对备份时点和待投递记录，旧快照可能重复投递已发消息。
+
+报告中时间戳为毫秒。按来源列出检查成功和失败次数、错误和最近成功时间。检查日志保留至少八天及每源最近 20 次，升级前已清理的数据无法补回。每日 analysisAttempts 为计入预算的分析和预览次数，chatTurns 为会话轮次，不能直接换算为模型费用。alerts 按提醒入选时间统计，feedback 反映期间入库的重要消息当前反馈。dbBytes 和 walBytes 为文件大小。缺少记录的日期不能视为全程运行正常，漏报和误报需要人工对照原文。
 
 ## 添加消息源
 

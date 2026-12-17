@@ -114,7 +114,9 @@ export function assistant(
             removed,
             category,
             selector,
+            mode,
           }) => ({
+            mode,
             removed,
             category,
             selector,
@@ -188,6 +190,52 @@ export function assistant(
     }
     const tested = new Set<number>();
     tools.push(
+      {
+        name: "propose_source_edit",
+        label: "预览消息源编辑",
+        description:
+          "用户明确要求编辑唯一消息源时，先查编号，再仅提交用户要修改的字段。name 自定义名称，url 仅用用户明确提供的公开地址，mode 采集方式，selector 为 CSS 或分支，category 分组，minutes 周期，paused 暂停，focus 关注重点，must 必报词。空字符串清除分组或偏好。规则变更会试采并重新建立基线，保留历史。仅创建待确认卡。",
+        parameters: {
+          type: "object",
+          properties: {
+            id: { type: "integer" },
+            name: { type: "string" },
+            url: { type: "string" },
+            mode: {
+              type: "string",
+              enum: ["auto", "list", "region", "commits"],
+            },
+            selector: { type: "string" },
+            category: { type: "string" },
+            minutes: { type: "integer" },
+            paused: { type: "boolean" },
+            focus: { type: "string" },
+            must: { type: "string" },
+          },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        async execute(_, args, signal) {
+          const { id, ...patch } = args;
+          verify(id);
+          const ticket = await context.manage.edit(
+            id,
+            patch,
+            context.session,
+            signal,
+          );
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  "已提交编辑确认卡，尚未执行。试采条数：" + ticket.edit.count,
+              },
+            ],
+            details: {},
+          };
+        },
+      },
       {
         name: "test_repair",
         label: "生成并测试采集规则",

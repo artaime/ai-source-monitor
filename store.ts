@@ -66,8 +66,11 @@ export function openStore(
         all ? "SELECT * FROM sources" : "SELECT * FROM sources WHERE removed=0",
       )
       .all() as Source[];
-  const manage = management(db, (feed, s) =>
-    save(feed, s.url, s.minutes, s.id, s),
+  const manage = management(
+    db,
+    (feed, s, baseline) => save(feed, s.url, s.minutes, s.id, s, "", baseline),
+    fetchFeed,
+    (scope, pref) => rank.preference(scope, pref),
   );
   const rank = ranking(db, analyze);
   const articles = rank.list;
@@ -82,6 +85,7 @@ export function openStore(
     id?: number,
     rule: Rule = checkRule(),
     category = "",
+    baseline = false,
   ) {
     const now = Date.now();
     db.exec("SAVEPOINT save_feed");
@@ -146,7 +150,7 @@ export function openStore(
           item.summary,
           item.address,
           item.published,
-          id ? 0 : 1,
+          id && !baseline ? 0 : 1,
           now,
         );
         if (inserted.changes)
@@ -154,7 +158,7 @@ export function openStore(
             Number(inserted.lastInsertRowid),
             item.address,
             rule.mode === "region",
-            !!id,
+            !!id && !baseline,
           );
       }
       db.prepare(

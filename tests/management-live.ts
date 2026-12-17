@@ -49,6 +49,19 @@ try {
   db.manage.decide(String(actions[0].ticket.token), session, false);
   assert.equal(db.sources().length, 1);
   console.log("approval and refusal OK");
+  await agent.prompt(
+    "请把回放源-812的名称改为演示订阅，检查周期改为75分钟。请提交编辑确认卡，等我确认。",
+  );
+  assert.ok(tools.includes("propose_source_edit"));
+  const latest = db.manage.history(session).actions[0];
+  assert.ok("ticket" in latest && latest.ticket?.edit);
+  assert.equal(latest.ticket.edit.after.name, "演示订阅");
+  assert.equal(latest.ticket.edit.after.minutes, 75);
+  assert.equal(db.sources()[0].name, "回放源-812");
+  db.manage.decide(String(latest.ticket.token), session, true);
+  assert.equal(db.sources()[0].name, "演示订阅");
+  assert.equal(db.sources()[0].minutes, 75);
+  console.log("agent edit and approval OK");
 } finally {
   clearTimeout(timer);
   db.close();

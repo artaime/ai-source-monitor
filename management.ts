@@ -2,9 +2,23 @@ import type { DatabaseSync } from "node:sqlite";
 import { randomUUID, createHash } from "node:crypto";
 import type { Source } from "./store.ts";
 import { repairable, testRepair, type Repair } from "./repair.ts";
-import type { Feed } from "./feed.ts";
+import { checkRule, type Feed, type collect } from "./feed.ts";
+import type { Preference } from "./analysis.ts";
+
+export type SourceEdit = Pick<
+  Source,
+  "name" | "url" | "mode" | "selector" | "category" | "minutes"
+> &
+  Preference & { paused: boolean };
+type EditPreview = {
+  before: SourceEdit;
+  after: SourceEdit;
+  count: number;
+  samples: string[];
+};
 
 export const labels = {
+  edit: "编辑消息源",
   repair: "修复采集规则",
   remove: "移除订阅",
   purge: "彻底删除",
@@ -15,6 +29,7 @@ export const labels = {
 };
 export type Operation = keyof typeof labels;
 export type Ticket = {
+  edit?: EditPreview;
   repair?: Repair;
   token: string;
   session: string;
@@ -31,7 +46,9 @@ export type Ticket = {
 };
 export function management(
   db: DatabaseSync,
-  applyFeed: (feed: Feed, source: Source) => void,
+  applyFeed: (feed: Feed, source: Source, baseline?: boolean) => void,
+  fetchFeed: typeof collect,
+  preference: (scope: string, pref: Preference) => void,
 ) {
   if (
     !db
@@ -54,7 +71,7 @@ export function management(
  CREATE TABLE IF NOT EXISTS repairs(token TEXT PRIMARY KEY, preview TEXT, feed TEXT);
  CREATE TRIGGER IF NOT EXISTS clear_repair AFTER UPDATE OF status ON approvals WHEN new.status<>'待确认' BEGIN
  DELETE FROM repairs WHERE token=new.token; END;
- UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op='repair' AND status='待确认' AND created<unixepoch()*1000-1800000;
+ UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op IN ('repair','edit') AND status='待确认' AND created<unixepoch()*1000-1800000;
  CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,session TEXT,question TEXT,answer TEXT,status TEXT,created INTEGER);
  UPDATE chat SET status='中断' WHERE status='执行中';
  CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY,source INTEGER,at INTEGER,error TEXT,count INTEGER);
@@ -147,14 +164,20 @@ export function management(
         JSON.stringify([
           stamp(id),
           data,
-          op === "purge" ? rows : op === "repair" ? s.checked : null,
+          op === "purge"
+            ? rows
+            : op === "repair"
+              ? s.checked
+              : op === "edit"
+                ? snapshot(s)
+                : null,
         ]),
       )
       .digest("hex");
     return { data, digest };
   }
   function propose(id: number, op: Operation, session: string, minutes = 0) {
-    if (op === "repair") throw Error("请先测试候选规则");
+    if (op === "repair" || op === "edit") throw Error("请先预览变更");
     return ticketFor(id, op, session, minutes);
   }
   function ticketFor(
@@ -175,6 +198,128 @@ export function management(
       Date.now(),
     );
     return { ...data, session, token };
+  }
+  function snapshot(s: Source): SourceEdit {
+    const { name, url, mode, selector, category, minutes, paused } = s;
+    const p = db
+      .prepare("SELECT focus,must FROM prefs WHERE scope=?")
+      .get("source:" + s.id);
+    return {
+      name,
+      url,
+      mode,
+      selector,
+      category,
+      minutes,
+      paused: !!paused,
+      focus: String(p?.focus ?? ""),
+      must: String(p?.must ?? ""),
+    };
+  }
+  function unique(id: number, s: SourceEdit) {
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM sources WHERE id<>? AND url=? AND mode=? AND selector=?",
+        )
+        .get(id, s.url, s.mode, s.selector)
+    )
+      throw Error("已有相同订阅，请检查订阅中和已移除的消息源");
+  }
+  async function edit(
+    id: number,
+    patch: Partial<SourceEdit>,
+    session: string,
+    signal?: AbortSignal,
+    expected?: SourceEdit,
+  ) {
+    const original = describe(id, "edit").digest;
+    const before = snapshot(
+      db.prepare("SELECT * FROM sources WHERE id=?").get(id) as Source,
+    );
+    if (
+      expected &&
+      Object.keys(before).some(
+        (k) =>
+          before[k as keyof SourceEdit] !== expected[k as keyof SourceEdit],
+      )
+    )
+      throw Error("来源已变化，请重新打开编辑");
+    if (!patch || Object.keys(patch).some((k) => !Object.hasOwn(before, k)))
+      throw Error("无效的编辑字段");
+    const after = { ...before, ...patch };
+    for (const k of [
+      "name",
+      "category",
+      "focus",
+      "must",
+      "url",
+      "selector",
+    ] as const) {
+      if (typeof after[k] !== "string") throw Error("编辑内容无效");
+      after[k] = after[k].trim();
+    }
+    if (
+      !after.name ||
+      after.name.length > 200 ||
+      after.category.length > 40 ||
+      after.focus.length > 1500 ||
+      after.must.length > 500 ||
+      typeof after.paused !== "boolean"
+    )
+      throw Error("请检查名称、分组和关注偏好的长度或订阅状态");
+    if (
+      !Number.isInteger(after.minutes) ||
+      after.minutes < 5 ||
+      after.minutes > 10080
+    )
+      throw Error("检查周期应在 5 至 10080 分钟之间");
+    if (after.url !== before.url) {
+      let url: URL;
+      try {
+        url = new URL(after.url);
+      } catch {
+        throw Error("订阅地址无效");
+      }
+      if (
+        !["http:", "https:"].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.port
+      )
+        throw Error("仅支持标准端口的公开网页");
+      url.hash = "";
+      after.url = url.href;
+    }
+    if (after.mode !== before.mode && patch.selector === undefined)
+      after.selector = "";
+    const rule = checkRule(after.mode, after.selector);
+    after.selector = rule.selector;
+    if (JSON.stringify(before) === JSON.stringify(after))
+      throw Error("没有需要保存的修改");
+    unique(id, after);
+    const reset =
+      after.url !== before.url ||
+      after.mode !== before.mode ||
+      after.selector !== before.selector;
+    const feed = reset ? await fetchFeed(after.url, rule) : null;
+    if (reset && !feed?.items.length)
+      throw Error("试采未获取到消息，原设置已保留");
+    signal?.throwIfAborted();
+    if (describe(id, "edit").digest !== original)
+      throw Error("来源已变化，请重新预览");
+    const preview: EditPreview = {
+      before,
+      after,
+      count: feed?.items.length ?? 0,
+      samples:
+        feed?.items
+          .slice(0, 3)
+          .map((a) =>
+            (rule.mode === "region" ? a.summary : a.title).slice(0, 400),
+          ) ?? [],
+    };
+    return savePreview(id, "edit", session, preview, feed);
   }
   function checkConflict(id: number, selector: string) {
     if (
@@ -210,19 +355,25 @@ export function management(
     if (describe(id, "repair").digest !== original)
       throw Error("来源已变化，请重新诊断");
     checkConflict(id, preview.selector);
+    return savePreview(id, "repair", session, preview, feed);
+  }
+  function savePreview<
+    K extends "repair" | "edit",
+    P extends Repair | EditPreview,
+  >(id: number, op: K, session: string, preview: P, feed: Feed | null) {
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare(
-        "UPDATE approvals SET status='已失效',decided=? WHERE source=? AND session=? AND op='repair' AND status='待确认'",
-      ).run(Date.now(), id, session);
-      const ticket = ticketFor(id, "repair", session, 0);
+        "UPDATE approvals SET status='已失效',decided=? WHERE source=? AND session=? AND op=? AND status='待确认'",
+      ).run(Date.now(), id, session, op);
+      const ticket = ticketFor(id, op, session, 0);
       db.prepare("INSERT INTO repairs VALUES(?,?,?)").run(
         ticket.token,
         JSON.stringify(preview),
         JSON.stringify(feed),
       );
       db.exec("COMMIT");
-      return { ...ticket, repair: preview };
+      return Object.assign(ticket, { [op]: preview } as Record<K, P>);
     } catch (e) {
       db.exec("ROLLBACK");
       throw e;
@@ -282,28 +433,66 @@ export function management(
           throw Error("请输入「彻底删除」");
         if (describe(id, op, Number(row.minutes)).digest !== row.digest)
           throw Error("来源或影响范围已变化，请重新发起");
-        if (op === "repair") {
+        if (op === "repair" || op === "edit") {
           const saved = db
             .prepare("SELECT * FROM repairs WHERE token=?")
             .get(token);
           if (!saved || Date.now() - Number(row.created) > 1800000)
             throw Error("预览已过期，请重新测试");
-          const { selector } = JSON.parse(String(saved.preview)) as Repair;
-          const feed = JSON.parse(String(saved.feed)) as Feed;
-          checkConflict(id, selector);
-          db.prepare("UPDATE sources SET selector=? WHERE id=?").run(
-            selector,
-            id,
-          );
-          const source = db
-            .prepare("SELECT * FROM sources WHERE id=?")
-            .get(id) as Source;
-          applyFeed(feed, source);
-          log(id, "", feed.items.length);
-          db.prepare("UPDATE sources SET next=? WHERE id=?").run(
-            Date.now(),
-            id,
-          );
+          if (op === "edit") {
+            const { before, after: s } = JSON.parse(
+              String(saved.preview),
+            ) as EditPreview;
+            const feed = JSON.parse(String(saved.feed)) as Feed | null;
+            unique(id, s);
+            db.prepare(
+              `UPDATE sources SET name=?,url=?,mode=?,selector=?,category=?,minutes=?,paused=?,
+              next=CASE WHEN minutes<>? OR paused<>? THEN ? ELSE next END WHERE id=?`,
+            ).run(
+              s.name,
+              s.url,
+              s.mode,
+              s.selector,
+              s.category,
+              s.minutes,
+              +s.paused,
+              s.minutes,
+              +s.paused,
+              Date.now(),
+              id,
+            );
+            if (s.focus !== before.focus || s.must !== before.must)
+              preference("source:" + id, s);
+            if (feed) {
+              // A different feed can reuse the same UID, especially the fixed region UID.
+              db.prepare("UPDATE articles SET uid=?||id WHERE source=?").run(
+                "archived:" + randomUUID() + ":",
+                id,
+              );
+              const current = db
+                .prepare("SELECT * FROM sources WHERE id=?")
+                .get(id) as Source;
+              applyFeed(feed, current, true);
+              log(id, "", feed.items.length);
+            }
+          } else {
+            const { selector } = JSON.parse(String(saved.preview)) as Repair;
+            const feed = JSON.parse(String(saved.feed)) as Feed;
+            checkConflict(id, selector);
+            db.prepare("UPDATE sources SET selector=? WHERE id=?").run(
+              selector,
+              id,
+            );
+            const source = db
+              .prepare("SELECT * FROM sources WHERE id=?")
+              .get(id) as Source;
+            applyFeed(feed, source);
+            log(id, "", feed.items.length);
+            db.prepare("UPDATE sources SET next=? WHERE id=?").run(
+              Date.now(),
+              id,
+            );
+          }
         } else if (op === "purge") purge(id);
         else if (op === "interval")
           db.prepare("UPDATE sources SET minutes=?,next=? WHERE id=?").run(
@@ -362,13 +551,13 @@ export function management(
               Number(row.minutes),
             );
             const repair =
-              op === "repair"
+              op === "repair" || op === "edit"
                 ? db
                     .prepare("SELECT preview FROM repairs WHERE token=?")
                     .get(row.token)
                 : null;
             if (
-              op === "repair" &&
+              (op === "repair" || op === "edit") &&
               (!repair || Date.now() - Number(row.created) > 1800000)
             )
               return { ...summary, status: "已失效" };
@@ -379,9 +568,14 @@ export function management(
                   ...data,
                   session,
                   token: row.token,
-                  repair: repair
-                    ? JSON.parse(String(repair.preview))
-                    : undefined,
+                  repair:
+                    repair && op === "repair"
+                      ? JSON.parse(String(repair.preview))
+                      : undefined,
+                  edit:
+                    repair && op === "edit"
+                      ? JSON.parse(String(repair.preview))
+                      : undefined,
                 },
               };
           } catch {}
@@ -419,6 +613,7 @@ export function management(
       ).run(text, session);
     },
     stamp,
+    edit,
     repair,
     propose,
     decide,

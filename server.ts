@@ -57,6 +57,8 @@ app.get("/api/sessions", () => db.manage.sessions());
 app.get("/api/notifications", () => db.notify.view());
 let supportsTools: boolean | null | undefined;
 type Input = {
+  changes: Partial<import("./management.ts").SourceEdit>;
+  expected: import("./management.ts").SourceEdit;
   channelId?: number;
   time: string;
   daily: boolean;
@@ -117,6 +119,14 @@ app.post<{ Body: Input; Params: { action: string } }>(
       }
       if (action === "history") return db.manage.history(session);
       if (action === "diagnose") return db.manage.diagnose(id);
+      if (action === "editSource")
+        return await db.manage.edit(
+          id,
+          req.body.changes,
+          session,
+          undefined,
+          req.body.expected,
+        );
       if (action === "repair") {
         const ctrl = new AbortController();
         res.raw.on("close", () => ctrl.abort());

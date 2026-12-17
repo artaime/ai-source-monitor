@@ -18,15 +18,18 @@ function web(url: URL) {
     throw Error("仅支持标准端口的公开网页");
   return url;
 }
-export async function download(address: string, depth = 0): Promise<string> {
-  const url = web(new URL(address));
+export async function publicEndpoint(url: URL) {
+  web(url);
   const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ""), {
     all: true,
   });
   if (!addresses.length || addresses.some((a) => !publicAddress(a.address)))
     throw Error("无法访问非公网地址");
-  const { address: ip, family } =
-    addresses.find((a) => a.family === 4) ?? addresses[0];
+  return addresses.find((a) => a.family === 4) ?? addresses[0];
+}
+export async function download(address: string, depth = 0): Promise<string> {
+  const url = new URL(address);
+  const { address: ip, family } = await publicEndpoint(url);
   const response = await new Promise<import("node:http").IncomingMessage>(
     (resolve, reject) => {
       const request = url.protocol === "https:" ? get : http;

@@ -25,6 +25,13 @@ export function ranking(db: DatabaseSync, analyze = classify) {
  CREATE INDEX IF NOT EXISTS link_key ON links(key);
  CREATE TABLE IF NOT EXISTS ranks(key TEXT PRIMARY KEY,article INTEGER,result TEXT,feedback INTEGER DEFAULT 0,state TEXT DEFAULT '',retry INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,version INTEGER DEFAULT 0);
  UPDATE ranks SET state='待分析' WHERE state='分析中';`);
+  if (
+    !db
+      .prepare("PRAGMA table_info(ranks)")
+      .all()
+      .some((c) => c.name === "fresh")
+  )
+    db.exec("ALTER TABLE ranks ADD COLUMN fresh INTEGER DEFAULT 0");
   function settings() {
     const { enabled, cap } = db.prepare("SELECT * FROM config").get()!;
     const used = Number(
@@ -122,6 +129,8 @@ export function ranking(db: DatabaseSync, analyze = classify) {
       db.prepare(
         "UPDATE ranks SET article=?,version=version+1,state=?,result=NULL,attempts=0,retry=0 WHERE key=?",
       ).run(id, state, key);
+    if (added.changes || revision)
+      db.prepare("UPDATE ranks SET fresh=? WHERE key=?").run(+fresh, key);
   }
   for (const row of db
     .prepare(

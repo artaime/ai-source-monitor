@@ -1,0 +1,206 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { notifications } from "../notifications.ts";
+import { ranking } from "../ranking.ts";
+import { openStore } from "../store.ts";
+const cutoff = Date.parse("2026-12-16T00:30:00Z");
+const options = {
+  url: "https://1.1.1.1/secret",
+  level: "重要",
+  time: "08:30",
+  daily: true,
+};
+const result = {
+  level: "重要" as const,
+  summary: "摘要",
+  reason: "理由",
+  evidence: "证据",
+};
+function fixture(send: Parameters<typeof notifications>[1]) {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE sources(id,removed,paused,name,checked,error,mode);
+INSERT INTO sources VALUES(1,0,0,'测试源',1,'超时','auto');
+CREATE TABLE articles(id,source,title,address,added);
+INSERT INTO articles VALUES(1,1,'标题','https://example.com',1);`);
+  ranking(db);
+  let time = cutoff - 1;
+  const start = () => notifications(db, send, () => time);
+  const notify = start();
+  function record(version: number, level = "重要") {
+    db.prepare("UPDATE ranks SET fresh=1, version=?,result=?").run(
+      version,
+      JSON.stringify({ ...result, level }),
+    );
+  }
+  return { db, notify, start, record, at: (t: number) => (time = t) };
+}
+test("仅提醒新入选版本，按北京时间左闭右开补报，已受理只列索引，空报静默", async (t) => {
+  const bodies: string[] = [];
+  const receiver = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    bodies.push(body);
+    res.writeHead(202).end();
+  });
+  await new Promise<void>((ok) => receiver.listen(0, "127.0.0.1", ok));
+  t.after(() => {
+    receiver.close();
+  });
+  const addr = receiver.address();
+  assert.ok(addr && typeof addr === "object");
+  const f = fixture(
+    async (_, key, body) =>
+      (
+        await fetch("http://127.0.0.1:" + addr.port, {
+          method: "POST",
+          headers: { "Idempotency-Key": key },
+          body,
+        })
+      ).status,
+  );
+  const n = f.notify;
+  f.record(0, "普通");
+  await n.configure(options);
+  assert.ok(!JSON.stringify(n.view()).includes("secret"));
+  f.record(1);
+  f.record(1);
+  await n.work();
+  assert.equal(bodies.length, 1);
+  f.at(cutoff);
+  f.record(2, "精选");
+  await f.start().work();
+  assert.equal(bodies.length, 2);
+  const digest = JSON.parse(bodies[1]);
+  assert.equal(digest.stop, cutoff);
+  assert.equal(digest.items.length, 1);
+  assert.equal(digest.items[0].summary, undefined);
+  assert.deepEqual(digest.missing, ["测试源"]);
+  f.at(cutoff + 86400000);
+  await n.work();
+  assert.equal(JSON.parse(bodies[2]).items[0].summary, "摘要");
+  f.at(cutoff + 86400000 * 2);
+  await n.work();
+  assert.equal(bodies.length, 3);
+  assert.equal(n.view().reports.length, 2);
+  f.db.close();
+});
+test("失败跨重启重试，超时需确认，幂等键保持不变，禁用后不补发", async (t) => {
+  const slow = createServer(() => {});
+  await new Promise<void>((ok) => slow.listen(0, "127.0.0.1", ok));
+  t.after(() => {
+    slow.closeAllConnections();
+    slow.close();
+  });
+  const address = slow.address();
+  assert.ok(address && typeof address === "object");
+  const keys: string[] = [];
+  const f = fixture(async (_, key) => {
+    keys.push(key);
+    if (keys.length === 2)
+      return (
+        await fetch("http://127.0.0.1:" + address.port, {
+          method: "POST",
+          signal: AbortSignal.timeout(100),
+        })
+      ).status;
+    return keys.length === 1 ? 503 : 204;
+  });
+  const n = f.notify;
+  await assert.rejects(
+    n.configure({ ...options, url: "https://127.0.0.1/" }),
+    /公网/,
+  );
+  await n.configure(options);
+  n.test();
+  await n.work();
+  assert.equal(n.view().logs[0].state, "等待重试");
+  f.at(cutoff + 61000);
+  await f.start().work();
+  const l = n.view().logs[0];
+  assert.equal(l.state, "结果未知");
+  assert.throws(() => n.retry(l.id, false));
+  n.retry(l.id, true);
+  await n.work();
+  assert.equal(n.view().logs[0].state, "已受理");
+  assert.equal(keys.length, 3);
+  assert.equal(new Set(keys).size, 1);
+  f.record(1);
+  await n.configure({ ...options, clear: true });
+  await n.configure(options);
+  f.record(1);
+  await n.work();
+  assert.equal(keys.length, 3);
+  f.db.close();
+});
+test("磁盘重启后补发积压提醒和简报，中断的测试任务保持未知", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "radar-delivery-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "test.sqlite");
+  const store = openStore(path, undefined, async () => result);
+  await store.notify.configure(options);
+  store.notify.test();
+  store.close();
+  const first = new DatabaseSync(path);
+  first.exec(
+    "UPDATE deliveries SET state='发送中'; INSERT INTO sources(id,name,removed,paused) VALUES(1,'源',0,0); INSERT INTO articles(id,source,title,address) VALUES(1,1,'消息','https://example.org'); INSERT INTO ranks(key,article,version,fresh) VALUES('a',1,1,1)",
+  );
+  first.function("notification_time", () => cutoff - 1);
+  first.prepare("UPDATE delivery_settings SET cursor=?").run(cutoff - 86400000);
+  first.prepare("UPDATE ranks SET result=?").run(JSON.stringify(result));
+  first.close();
+  const second = new DatabaseSync(path);
+  try {
+    const sent: string[] = [];
+    const n = notifications(
+      second,
+      async (_, __, body) => {
+        sent.push(body);
+        return 202;
+      },
+      () => cutoff,
+    );
+    await n.work();
+    await n.work();
+    assert.deepEqual(
+      sent.map((s) => JSON.parse(s).kind),
+      ["提醒", "简报"],
+    );
+    assert.equal(JSON.parse(sent[1]).items[0].summary, undefined);
+    assert.equal(
+      n.view().logs.find((l) => l.kind === "测试")?.state,
+      "结果未知",
+    );
+    assert.equal(n.view().reports[0].items[0].indexedOnly, true);
+  } finally {
+    second.close();
+  }
+});
+test("真实入库分析排除首次订阅，同一版本重复分析不重复提醒", async () => {
+  const store = openStore(":memory:", undefined, async () => result);
+  const feed = (uid: string) => ({
+    name: "测试",
+    items: [
+      {
+        uid,
+        title: uid,
+        summary: "",
+        address: "https://example.org/" + uid,
+        published: null,
+      },
+    ],
+  });
+  const id = store.save(feed("old"), "one", 30);
+  await store.notify.configure(options);
+  await store.rank.run(1);
+  assert.equal(store.notify.view().logs.length, 0);
+  store.save(feed("new"), "one", 30, id);
+  await store.rank.run(2);
+  await store.rank.run(2);
+  assert.equal(store.notify.view().logs.length, 1);
+  store.close();
+});

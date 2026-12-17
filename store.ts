@@ -1,5 +1,6 @@
 import { management } from "./management.ts";
 import { ranking } from "./ranking.ts";
+import { notifications } from "./notifications.ts";
 import { DatabaseSync } from "node:sqlite";
 import { collect, type Rule, checkRule } from "./feed.ts";
 export type Source = Rule & {
@@ -209,6 +210,7 @@ export function openStore(
   return {
     manage,
     rank,
+    notify: notifications(db),
     sources,
     articles,
     save,

@@ -1,8 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID, createHash } from "node:crypto";
 import type { Source } from "./store.ts";
+import { repairable, testRepair, type Repair } from "./repair.ts";
+import type { Feed } from "./feed.ts";
 
 export const labels = {
+  repair: "修复采集规则",
   remove: "移除订阅",
   purge: "彻底删除",
   restore: "恢复订阅",
@@ -12,6 +15,7 @@ export const labels = {
 };
 export type Operation = keyof typeof labels;
 export type Ticket = {
+  repair?: Repair;
   token: string;
   session: string;
   id: number;
@@ -25,7 +29,10 @@ export type Ticket = {
   shared: number;
   stars: number;
 };
-export function management(db: DatabaseSync) {
+export function management(
+  db: DatabaseSync,
+  applyFeed: (feed: Feed, source: Source) => void,
+) {
   if (
     !db
       .prepare("pragma table_info(sources)")
@@ -44,6 +51,10 @@ export function management(db: DatabaseSync) {
  CREATE TRIGGER IF NOT EXISTS change_source AFTER UPDATE OF minutes,paused,category,removed,selector ON sources BEGIN
  UPDATE source_versions SET stamp=hex(randomblob(16)) WHERE id=new.id; END;
  CREATE TABLE IF NOT EXISTS approvals(token TEXT PRIMARY KEY,session TEXT,source INTEGER,op TEXT,minutes INTEGER,digest TEXT,status TEXT,created INTEGER,decided INTEGER);
+ CREATE TABLE IF NOT EXISTS repairs(token TEXT PRIMARY KEY, preview TEXT, feed TEXT);
+ CREATE TRIGGER IF NOT EXISTS clear_repair AFTER UPDATE OF status ON approvals WHEN new.status<>'待确认' BEGIN
+ DELETE FROM repairs WHERE token=new.token; END;
+ UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op='repair' AND status='待确认' AND created<unixepoch()*1000-1800000;
  CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,session TEXT,question TEXT,answer TEXT,status TEXT,created INTEGER);
  UPDATE chat SET status='中断' WHERE status='执行中';
  CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY,source INTEGER,at INTEGER,error TEXT,count INTEGER);
@@ -86,6 +97,7 @@ export function management(db: DatabaseSync) {
                 : "检查来源地址和响应格式";
     return {
       source,
+      repairable: repairable(source as Source),
       advice,
       history: db
         .prepare(
@@ -99,6 +111,7 @@ export function management(db: DatabaseSync) {
       | Source
       | undefined;
     if (!s || !Object.hasOwn(labels, op)) throw Error("来源或操作无效");
+    if (op === "repair" && !repairable(s)) throw Error("来源当前不需要修复");
     if (op !== "purge" && !!s.removed !== (op === "restore"))
       throw Error("订阅状态已变化");
     if (
@@ -106,13 +119,16 @@ export function management(db: DatabaseSync) {
       (!Number.isInteger(minutes) || minutes < 5 || minutes > 10080)
     )
       throw Error("周期须为 5 至 10080 分钟");
-    const rows = db
-      .prepare(
-        `SELECT l.key,max(a.star) star,max(a.added) added,
+    const rows =
+      op === "purge"
+        ? db
+            .prepare(
+              `SELECT l.key,max(a.star) star,max(a.added) added,
     EXISTS(SELECT 1 FROM links x JOIN articles y ON y.id=x.article WHERE x.key=l.key AND y.source<>?) shared
     FROM articles a JOIN links l ON a.id=l.article WHERE a.source=? GROUP BY l.key ORDER BY l.key`,
-      )
-      .all(id, id);
+            )
+            .all(id, id)
+        : [];
     const exclusive = rows.filter((r) => !r.shared);
     const data = {
       id,
@@ -127,11 +143,26 @@ export function management(db: DatabaseSync) {
       stars: exclusive.filter((x) => x.star).length,
     };
     const digest = createHash("sha256")
-      .update(JSON.stringify([stamp(id), data, op === "purge" ? rows : null]))
+      .update(
+        JSON.stringify([
+          stamp(id),
+          data,
+          op === "purge" ? rows : op === "repair" ? s.checked : null,
+        ]),
+      )
       .digest("hex");
     return { data, digest };
   }
   function propose(id: number, op: Operation, session: string, minutes = 0) {
+    if (op === "repair") throw Error("请先测试候选规则");
+    return ticketFor(id, op, session, minutes);
+  }
+  function ticketFor(
+    id: number,
+    op: Operation,
+    session: string,
+    minutes: number,
+  ) {
     const { data, digest } = describe(id, op, minutes);
     const token = randomUUID();
     db.prepare("INSERT INTO approvals VALUES(?,?,?,?,?,?,'待确认',?,NULL)").run(
@@ -144,6 +175,58 @@ export function management(db: DatabaseSync) {
       Date.now(),
     );
     return { ...data, session, token };
+  }
+  function checkConflict(id: number, selector: string) {
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM sources s JOIN sources target ON s.url=target.url AND s.mode=target.mode WHERE target.id=? AND s.id<>target.id AND s.selector=?",
+        )
+        .get(id, selector)
+    )
+      throw Error("相同地址已有此规则，请先检查其他订阅（含已移除）");
+  }
+  async function repair(
+    id: number,
+    session: string,
+    signal?: AbortSignal,
+    read?: Parameters<typeof testRepair>[3],
+    suggest?: Parameters<typeof testRepair>[4],
+  ) {
+    const original = describe(id, "repair").digest;
+    const s = db.prepare("SELECT * FROM sources WHERE id=?").get(id) as Source;
+    const previous = db
+      .prepare(
+        "SELECT title,summary,address FROM articles WHERE source=? ORDER BY added DESC,id DESC LIMIT 300",
+      )
+      .all(id) as { title: string; summary: string; address: string }[];
+    const { preview, feed } = await testRepair(
+      s,
+      previous,
+      signal,
+      read,
+      suggest,
+    );
+    if (describe(id, "repair").digest !== original)
+      throw Error("来源已变化，请重新诊断");
+    checkConflict(id, preview.selector);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare(
+        "UPDATE approvals SET status='已失效',decided=? WHERE source=? AND session=? AND op='repair' AND status='待确认'",
+      ).run(Date.now(), id, session);
+      const ticket = ticketFor(id, "repair", session, 0);
+      db.prepare("INSERT INTO repairs VALUES(?,?,?)").run(
+        ticket.token,
+        JSON.stringify(preview),
+        JSON.stringify(feed),
+      );
+      db.exec("COMMIT");
+      return { ...ticket, repair: preview };
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
   }
   function purge(id: number) {
     const records = db
@@ -199,7 +282,29 @@ export function management(db: DatabaseSync) {
           throw Error("请输入「彻底删除」");
         if (describe(id, op, Number(row.minutes)).digest !== row.digest)
           throw Error("来源或影响范围已变化，请重新发起");
-        if (op === "purge") purge(id);
+        if (op === "repair") {
+          const saved = db
+            .prepare("SELECT * FROM repairs WHERE token=?")
+            .get(token);
+          if (!saved || Date.now() - Number(row.created) > 1800000)
+            throw Error("预览已过期，请重新测试");
+          const { selector } = JSON.parse(String(saved.preview)) as Repair;
+          const feed = JSON.parse(String(saved.feed)) as Feed;
+          checkConflict(id, selector);
+          db.prepare("UPDATE sources SET selector=? WHERE id=?").run(
+            selector,
+            id,
+          );
+          const source = db
+            .prepare("SELECT * FROM sources WHERE id=?")
+            .get(id) as Source;
+          applyFeed(feed, source);
+          log(id, "", feed.items.length);
+          db.prepare("UPDATE sources SET next=? WHERE id=?").run(
+            Date.now(),
+            id,
+          );
+        } else if (op === "purge") purge(id);
         else if (op === "interval")
           db.prepare("UPDATE sources SET minutes=?,next=? WHERE id=?").run(
             row.minutes,
@@ -256,10 +361,28 @@ export function management(db: DatabaseSync) {
               op,
               Number(row.minutes),
             );
+            const repair =
+              op === "repair"
+                ? db
+                    .prepare("SELECT preview FROM repairs WHERE token=?")
+                    .get(row.token)
+                : null;
+            if (
+              op === "repair" &&
+              (!repair || Date.now() - Number(row.created) > 1800000)
+            )
+              return { ...summary, status: "已失效" };
             if (digest === row.digest)
               return {
                 ...summary,
-                ticket: { ...data, session, token: row.token },
+                ticket: {
+                  ...data,
+                  session,
+                  token: row.token,
+                  repair: repair
+                    ? JSON.parse(String(repair.preview))
+                    : undefined,
+                },
               };
           } catch {}
           return { ...summary, status: "已失效" };
@@ -296,6 +419,7 @@ export function management(db: DatabaseSync) {
       ).run(text, session);
     },
     stamp,
+    repair,
     propose,
     decide,
     diagnose,

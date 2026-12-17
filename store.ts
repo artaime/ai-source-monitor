@@ -65,7 +65,9 @@ export function openStore(
         all ? "SELECT * FROM sources" : "SELECT * FROM sources WHERE removed=0",
       )
       .all() as Source[];
-  const manage = management(db);
+  const manage = management(db, (feed, s) =>
+    save(feed, s.url, s.minutes, s.id, s),
+  );
   const rank = ranking(db, analyze);
   const articles = rank.list;
   const busy = new Set<number>();
@@ -81,7 +83,7 @@ export function openStore(
     category = "",
   ) {
     const now = Date.now();
-    db.exec("BEGIN");
+    db.exec("SAVEPOINT save_feed");
     try {
       const key =
         id ??
@@ -157,10 +159,10 @@ export function openStore(
       db.prepare(
         "UPDATE sources SET failures=0,attempted=?,cursor=?,checked=?,next=?,error='' WHERE id=?",
       ).run(now, feed.items[0].uid, now, now + minutes * 60000, key);
-      db.exec("COMMIT");
+      db.exec("RELEASE save_feed");
       return key;
     } catch (e) {
-      db.exec("ROLLBACK");
+      db.exec("ROLLBACK TO save_feed; RELEASE save_feed");
       throw e;
     }
   }

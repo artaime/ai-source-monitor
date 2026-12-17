@@ -2,6 +2,7 @@ import Fastify from "fastify";
 import files from "@fastify/static";
 import { collect, checkRule } from "./feed.ts";
 import { openStore } from "./store.ts";
+import { repairable } from "./repair.ts";
 import { configured, assistant, discoverModels } from "./agent.ts";
 
 const app = Fastify({ bodyLimit: 32000 });
@@ -19,7 +20,7 @@ app.addHook("onRequest", async (req, res) => {
 });
 app.register(files, { root: import.meta.dirname + "/dist" });
 app.get("/api/data", () => ({
-  sources: db.sources(true),
+  sources: db.sources(true).map((s) => ({ ...s, repairable: repairable(s) })),
   articles: db.articles(),
   settings: db.rank.settings(),
   configured,
@@ -65,6 +66,11 @@ app.post<{ Body: Input; Params: { action: string } }>(
     try {
       if (action === "history") return db.manage.history(session);
       if (action === "diagnose") return db.manage.diagnose(id);
+      if (action === "repair") {
+        const ctrl = new AbortController();
+        res.raw.on("close", () => ctrl.abort());
+        return await db.manage.repair(id, session, ctrl.signal);
+      }
       if (action === "propose")
         return db.manage.propose(id, req.body.op, session, minutes);
       if (action === "decide") {

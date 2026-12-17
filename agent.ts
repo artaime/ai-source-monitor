@@ -186,7 +186,42 @@ export function assistant(
       if (!versions.has(id) || versions.get(id) !== context!.manage.stamp(id))
         throw Error("来源不存在或配置已变更，请重新查询");
     }
+    const tested = new Set<number>();
     tools.push(
+      {
+        name: "test_repair",
+        label: "生成并测试采集规则",
+        description:
+          "用户明确要求修复时，先诊断。仅针对 repairable 为 true 的静态列表或区域，生成受限选择器并测试，成功后提交确认卡，不执行写入。网络和限流禁止调用。",
+        parameters: {
+          type: "object",
+          properties: { id: { type: "integer" } },
+          required: ["id"],
+        },
+        async execute(_, args, signal) {
+          verify(args.id);
+          if (tested.has(args.id)) throw Error("本轮已经尝试过此来源");
+          tested.add(args.id);
+          const ticket = await context.manage.repair(
+            args.id,
+            context.session,
+            signal,
+          );
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  state: "规则已测试，等待确认",
+                  count: ticket.repair.count,
+                  added: ticket.repair.added,
+                }),
+              },
+            ],
+            details: {},
+          };
+        },
+      },
       {
         name: "diagnose_source",
         label: "检查采集记录",

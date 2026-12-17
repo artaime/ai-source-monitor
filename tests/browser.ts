@@ -24,6 +24,33 @@ try {
     await click("确认订阅");
     await page.locator("article").first().waitFor();
     console.log("articles", await page.locator("article").count());
+    await click("关注偏好");
+    await page.getByLabel("关注重点").fill("重点关注插件协议");
+    await click("保存偏好");
+    await page.locator(".veil").waitFor({ state: "hidden" });
+    await page.reload();
+    await page.locator("article").first().waitFor();
+    await click("关注偏好");
+    assert.equal(
+      await page.getByLabel("关注重点").inputValue(),
+      "重点关注插件协议",
+    );
+    await click("关闭偏好");
+    if (process.env.RADAR_TEST_AI === "1") {
+      page.once("dialog", (dialog) => dialog.accept());
+      await click("AI 分析");
+      await page.locator("article .insight").first().waitFor({timeout:75000});
+      await page.locator("article:has(.insight) .headline").first().click();
+      await page.getByText(/原文摘录/).first().waitFor();
+      await page.reload();
+      await page.locator("article .insight").first().waitFor();
+      console.log("AI classification, evidence and persistence OK");
+    }
+    await click("不感兴趣");
+    await page.locator('button[aria-pressed="true"]').first().waitFor();
+    await page.getByLabel("推荐筛选").selectOption("不感兴趣");
+    assert.equal(await page.locator("article").count(), 1);
+    await page.getByLabel("推荐筛选").selectOption("");
     await page
       .getByRole("button", { name: "收藏", exact: true })
       .first()

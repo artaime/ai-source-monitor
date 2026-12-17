@@ -334,3 +334,46 @@ form a {
 article small {
   overflow-wrap: anywhere;
 }
+.heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.heading button {
+  flex: none;
+  border: 1px solid #d6e0e8;
+}
+.insight {
+  padding: 12px 15px;
+  border-left: 3px solid #13a08c;
+  background: #f2f8f8;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.insight b,
+.level,
+button[aria-pressed="true"] {
+  color: #087970;
+}
+.insight blockquote {
+  margin: 4px 0;
+  color: #576e83;
+  font-size: 14px;
+}
+form input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #087970;
+}
+form input[type="number"] {
+  width: 100px;
+}
+form textarea {
+  margin-top: 10px;
+}
+nav,
+footer,
+.meta {
+  flex-wrap: wrap;
+}

@@ -18,6 +18,8 @@ import {
   Square,
   CheckCheck,
 } from "lucide-react";
+import type { Verdict, Preference } from "./analysis.ts";
+import type { Ranked } from "./ranking.ts";
 import type { Article, Source } from "./store.ts";
 import "./style.css";
 const date = (t: number) =>
@@ -41,12 +43,27 @@ const examples = [
   "https://github.com/earendil-works/pi-mono/releases",
   "https://go.dev/blog/feed.atom",
 ];
+const emptyPref = { focus: "", must: "" };
+const defaults = {
+  enabled: false,
+  cap: 30,
+  used: 0,
+  prefs: {} as Record<string, Preference>,
+};
+const disclosure =
+  "将标题、公开正文或摘要、历史片段和关注偏好发给 ZLHub，消耗模型额度。";
 function App() {
-  const [{ sources, articles, configured }, set] = useState<{
-    sources: Source[];
-    articles: Article[];
-    configured: boolean;
-  }>({ sources: [], articles: [], configured: false });
+  const [{ sources, articles, configured, settings = defaults }, set] =
+    useState<{
+      sources: Source[];
+      articles: Ranked[];
+      settings?: typeof defaults;
+      configured: boolean;
+    }>({ sources: [], articles: [], configured: false });
+  const [prefs, dialog] = useState(false),
+    [level, choose] = useState(""),
+    [focus, focusOn] = useState(""),
+    [sample, display] = useState<Verdict>();
   const [page, go] = useState("情报中心"),
     [filter, select] = useState(0),
     [query, search] = useState(""),
@@ -77,6 +94,7 @@ function App() {
   }, []);
   function navigate(p: string, id = 0) {
     go(p);
+    choose("");
     setGroup("");
     select(id);
     toggle(false);
@@ -85,6 +103,8 @@ function App() {
   }
   function edit(s: string | null) {
     input(s);
+    focusOn("");
+    display(undefined);
     setMode("auto");
     setSelector("");
     setCategory(group);
@@ -96,8 +116,14 @@ function App() {
     warn("");
     try {
       const r = await post(action, data);
-      if (action === "preview") show(r);
-      else {
+      if (action === "preview") {
+        show(r);
+        display(undefined);
+      } else if (action === "sample") {
+        display(r);
+        await load();
+      } else {
+        if (action === "preferences") dialog(false);
         if (action === "add") {
           edit(null);
           navigate("情报中心");
@@ -113,11 +139,21 @@ function App() {
   const matches = (s: string) => s.toLowerCase().includes(query.toLowerCase());
   const rows = articles.filter(
     (a) =>
-      (!filter || a.source === filter) &&
-      (!group || sources.some((s) => s.id === a.source && inGroup(s))) &&
+      (!filter || (a.origins ?? [a.source]).includes(filter)) &&
+      (!group ||
+        sources.some(
+          (s) => (a.origins ?? [a.source]).includes(s.id) && inGroup(s),
+        )) &&
       (!unread || !a.seen) &&
       (page !== "收藏夹" || a.star) &&
-      matches(a.title + " " + a.summary),
+      (!level ||
+        (level === "推荐"
+          ? a.feedback !== -1 &&
+            ["重要", "精选"].includes(a.result?.level ?? "")
+          : level === "不感兴趣"
+            ? a.feedback === -1
+            : a.result?.level === level)) &&
+      matches(a.title + " " + a.summary + " " + (a.result?.summary ?? "")),
   );
   const title = sources.find((s) => s.id === filter)?.name || page;
   return (
@@ -189,7 +225,29 @@ function App() {
           </button>
         </header>
         <section>
-          <h1>{title}</h1>
+          <div className="heading">
+            <h1>{title}</h1>
+            <button
+              onClick={() => {
+                warn("");
+                dialog(true);
+              }}
+            >
+              关注偏好
+            </button>
+          </div>
+          {prefs && (
+            <Preferences
+              settings={settings}
+              sources={sources}
+              groups={groups}
+              error={error}
+              busy={busy}
+              close={() => dialog(false)}
+              save={(data) => run("preferences", data)}
+            />
+          )}
+
           {!filter && groups.length > 0 && (
             <select
               aria-label="按分组筛选"
@@ -308,13 +366,27 @@ function App() {
                     {t}
                   </button>
                 ))}
+                <select
+                  aria-label="推荐筛选"
+                  value={level}
+                  onChange={(e) => choose(e.target.value)}
+                >
+                  <option value="">全部级别</option>
+                  {["推荐", "重要", "精选", "普通", "不感兴趣"].map((l) => (
+                    <option key={l}>{l}</option>
+                  ))}
+                </select>
                 <small>{rows.length} 条</small>
               </nav>
               {rows.map((a) => (
                 <article key={a.id}>
                   <div className="meta">
                     <Radio />
-                    {sources.find((s) => s.id === a.source)?.name}
+                    {sources
+                      .filter((s) => (a.origins ?? [a.source]).includes(s.id))
+                      .map((s) => s.name)
+                      .join(" · ")}
+                    {a.result && <b className="level">{a.result.level}</b>}
                     <small>
                       {a.previous
                         ? "修订于 " + date(a.added)
@@ -331,6 +403,18 @@ function App() {
                     {!a.seen && <i />}
                     {a.title}
                   </button>
+                  {a.result && (
+                    <div className="insight">
+                      <b>AI 摘要</b> {a.result.summary}
+                      {expanded === a.id && (
+                        <>
+                          <p>推荐理由　{a.result.reason}</p>
+                          <blockquote>原文摘录　{a.result.evidence}</blockquote>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {a.state && <small>{a.state}</small>}
                   {expanded === a.id && a.previous && (
                     <div className="before">
                       <b>上次内容</b>
@@ -346,6 +430,34 @@ function App() {
                       阅读原文
                       <ArrowUpRight />
                     </a>
+                    <button
+                      disabled={busy || a.state === "分析中"}
+                      onClick={() => {
+                        if (confirm(disclosure + " 确认分析？"))
+                          void run("analyze", { id: a.id });
+                      }}
+                    >
+                      {a.result
+                        ? "重新分析"
+                        : a.state === "分析失败"
+                          ? "重试分析"
+                          : "AI 分析"}
+                    </button>
+                    {[1, -1].map((f) => (
+                      <button
+                        key={f}
+                        aria-pressed={a.feedback === f}
+                        disabled={busy}
+                        onClick={() =>
+                          run("feedback", {
+                            id: a.id,
+                            feedback: a.feedback === f ? 0 : f,
+                          })
+                        }
+                      >
+                        {f === 1 ? "有用" : "不感兴趣"}
+                      </button>
+                    ))}
                     <button
                       onClick={() => run("seen", { id: a.id, value: !a.seen })}
                     >
@@ -400,6 +512,7 @@ function App() {
                 mode,
                 selector,
                 category,
+                focus,
               });
             }}
           >
@@ -489,8 +602,41 @@ function App() {
                   maxLength={40}
                   placeholder="分组（可选）"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value)}
+                  onChange={(e) => {
+                    setCategory(e.target.value);
+                    display(undefined);
+                  }}
                 />
+                <textarea
+                  placeholder="此来源重点关注什么？"
+                  value={focus}
+                  maxLength={1500}
+                  onChange={(e) => {
+                    focusOn(e.target.value);
+                    display(undefined);
+                  }}
+                />
+                <p>{disclosure}</p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    run("sample", {
+                      category,
+                      focus,
+                      title: preview.items[0].title,
+                      summary: preview.items[0].summary,
+                    })
+                  }
+                >
+                  预览首条 AI 分析
+                </button>
+                {sample && (
+                  <div className="insight">
+                    {sample.level} · {sample.summary}
+                    <p>{sample.reason}</p>
+                  </div>
+                )}
                 <label>
                   检查周期
                   <select
@@ -519,6 +665,110 @@ function Periods() {
       每 {m} 分钟
     </option>
   ));
+}
+function Preferences({
+  settings,
+  sources,
+  groups,
+  error,
+  busy,
+  close,
+  save,
+}: {
+  settings: typeof defaults;
+  sources: Source[];
+  groups: string[];
+  error: string;
+  busy: boolean;
+  close: () => void;
+  save: (data: object) => void;
+}) {
+  const [scope, pick] = useState("global"),
+    [pref, set] = useState(settings.prefs.global ?? emptyPref),
+    [enabled, enable] = useState(settings.enabled),
+    [cap, limit] = useState(settings.cap);
+  return (
+    <div className="veil">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          save({ scope, ...pref, value: enabled, cap });
+        }}
+      >
+        <button type="button" aria-label="关闭偏好" onClick={close}>
+          <X />
+        </button>
+        <h2>关注偏好</h2>
+        <label>
+          编辑范围
+          <select
+            value={scope}
+            onChange={(e) => {
+              pick(e.target.value);
+              set(settings.prefs[e.target.value] ?? emptyPref);
+            }}
+          >
+            <option value="global">全局</option>
+            {groups.map((g) => (
+              <option key={g} value={"group:" + g}>
+                分组 · {g}
+              </option>
+            ))}
+            {sources.map((s) => (
+              <option key={s.id} value={"source:" + s.id}>
+                来源 · {s.name} {s.selector}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p>
+          逐项优先使用来源、分组、全局规则。留空继承上一级。修改后对下次分析生效。
+        </p>
+        <textarea
+          aria-label="关注重点"
+          rows={3}
+          maxLength={1500}
+          value={pref.focus}
+          placeholder="例如，重点关注模型降价、插件接口变更"
+          onChange={(e) => set({ ...pref, focus: e.target.value })}
+        />
+        <textarea
+          aria-label="必报词"
+          maxLength={500}
+          value={pref.must}
+          placeholder="必报词，每行一个，命中标为重要"
+          onChange={(e) => set({ ...pref, must: e.target.value })}
+        />
+        <label>
+          自动分析新增和修订（全局）
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => enable(e.target.checked)}
+          />
+        </label>
+        <label>
+          每日分析请求上限
+          <input
+            required
+            type="number"
+            min={0}
+            max={10000}
+            value={cap}
+            onChange={(e) => limit(+e.target.value)}
+          />
+        </label>
+        <p>
+          今日已用 {settings.used} 次，含预览和重试，北京时间零点重置。
+          {disclosure}
+        </p>
+        {error && <p role="alert">{error}</p>}
+        <button className="primary" disabled={busy}>
+          保存偏好
+        </button>
+      </form>
+    </div>
+  );
 }
 function Assist({
   configured,

@@ -11,6 +11,35 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import type { notifications } from "./notifications.ts";
+import { deliveryStats, timing } from "./deliveryTiming.ts";
+function duration(ms: number) {
+  if (ms < 1000) return "不足 1 秒";
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60
+    ? seconds + " 秒"
+    : Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
+}
+function Timing({ log }: { log: Data["logs"][number] }) {
+  const t = timing(log);
+  if (!t) return null;
+  return (
+    <small style={{ width: "100%" }}>
+      {t.discovery !== null && <>发布至发现 {duration(t.discovery)} · </>}
+      发现至分析完成 {duration(t.analysis)}
+      {t.delivery !== null && <> · 分析完成至受理 {duration(t.delivery)}</>}
+      {t.total !== null && (
+        <>
+          {" "}
+          ·{" "}
+          <span className={t.total > 300000 ? "danger" : undefined}>
+            发现至受理 {duration(t.total)}
+            {t.total > 300000 ? "（超过 5 分钟）" : ""}
+          </span>
+        </>
+      )}
+    </small>
+  );
+}
 type Data = ReturnType<ReturnType<typeof notifications>["view"]>;
 const stamp = (ms: number) =>
   new Date(ms).toLocaleString("zh-CN", {
@@ -78,6 +107,7 @@ export function Notifications({
   const selected = data?.channels.find((c) => c.id === editing);
   const logs =
     data?.logs.filter((l) => !filter || l.channelId === filter) ?? [];
+  const stats = deliveryStats(logs);
   return (
     <section className="bulletins">
       <h1>简报与通知</h1>
@@ -428,9 +458,34 @@ export function Notifications({
             最近 100
             次投递任务。已受理表示接收端返回成功，结果未知时请先核对接收端。
           </p>
-          {!logs.length && <div className="noticeCard">暂无投递记录</div>}
-          {!!filter && (
-            <button onClick={() => filterBy(0)}>查看全部渠道</button>
+          <select
+            aria-label="投递渠道"
+            value={filter}
+            onChange={(e) => filterBy(Number(e.target.value))}
+          >
+            <option value={0}>全部渠道</option>
+            {data.channels.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {!logs.length ? (
+            <div className="noticeCard">暂无投递记录</div>
+          ) : (
+            <div className="noticeCard">
+              <b>即时提醒 · 发现至受理</b>
+              <p>
+                5 分钟内 {stats.onTime} 条 · 超时受理 {stats.late} 条 · 处理中{" "}
+                {stats.pending} 条 · 失败 {stats.failed} 条 · 结果未知{" "}
+                {stats.unknown} 条
+              </p>
+              <small>
+                不计测试、简报和取消的任务。
+                {stats.unmeasured > 0 &&
+                  "另有 " + stats.unmeasured + " 条已受理记录缺少计时数据。"}
+              </small>
+            </div>
           )}
           {logs.map((l) => (
             <div className="noticeRow" key={l.id}>
@@ -461,6 +516,7 @@ export function Notifications({
                   重试
                 </button>
               )}
+              <Timing log={l} />
             </div>
           ))}
         </>

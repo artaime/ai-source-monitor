@@ -48,6 +48,22 @@ try {
       route.fulfill({
         json: {
           ...current,
+          logs: [
+            {
+              id: 1,
+              kind: "提醒",
+              name: "研发群",
+              channelId: current.channels[0].id,
+              title: "测试时效",
+              tries: 1,
+              state: "已受理",
+              status: 202,
+              updated: 310000,
+              ready: 20000,
+              discovered: 10000,
+              published: 1000,
+            },
+          ],
           channels: [
             {
               ...current.channels[0],
@@ -59,6 +75,10 @@ try {
     );
     await click("测试通知");
     await page.getByText(/钉钉已受理/).waitFor();
+    await click("查看投递记录");
+    await page.getByText(/5 分钟内 1 条/).waitFor();
+    await page.getByText("发现至受理 5 分 0 秒").waitFor();
+    await click("通知设置");
     await click("编辑通知设置");
     assert.equal(
       await page.getByLabel("加签密钥", { exact: true }).inputValue(),

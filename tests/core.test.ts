@@ -1,0 +1,118 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { publicAddress, parse } from "../feed.ts";
+import { openStore } from "../store.ts";
+import { assistant, route } from "../agent.ts";
+
+test("订阅基线、增量、重复、失败和暂停", async () => {
+  const url = "https://example.org/";
+  let count = 10;
+  const feed = () =>
+    parse(
+      "<rss><channel><title>T</title>" +
+        Array.from(
+          { length: count },
+          (_, i) => "<item><title>news</title><link>/" + i + "</link></item>",
+        ).join("") +
+        "</channel></rss>",
+      url,
+    );
+  const db = openStore(":memory:", async () => feed());
+  db.save(feed(), url, 30);
+  assert.equal(db.articles().length, 10);
+  assert.ok(db.articles().every((a) => a.seen));
+  const [s] = db.sources();
+  count++;
+  await db.check(s);
+  await db.check(s);
+  assert.equal(db.articles().length, 11);
+  assert.equal(db.articles().filter((a) => !a.seen).length, 1);
+  count = 0;
+  await db.check(s);
+  assert.ok(db.sources()[0].error);
+  count = 12;
+  db.configure(s.id, true, 30);
+  await db.check(db.sources()[0]);
+  assert.equal(db.articles().length, 11);
+  db.configure(s.id, false, 30);
+  await db.check(db.sources()[0]);
+  assert.equal(db.articles().length, 12);
+  assert.equal(db.sources()[0].error, "");
+  db.close();
+});
+test("内网地址及协议路由", () => {
+  for (const a of ["127.0.0.1", "::1", "::ffff:10.0.0.1", "169.254.169.254"])
+    assert.equal(publicAddress(a), false);
+  assert.deepEqual(route("https://example.org/v1/", "jielan-claude"), {
+    api: "anthropic-messages",
+    baseUrl: "https://example.org",
+  });
+  assert.equal(
+    route("https://example.org", "jielan-a").api,
+    "openai-responses",
+  );
+  assert.equal(route("https://example.org", "other").api, "openai-completions");
+});
+test("Pi 通过本地模拟流调用真实工具并回传结果", async (t) => {
+  let result = "";
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    const messages = JSON.parse(body).messages;
+    const tool = messages.find((m: any) => m.role === "tool");
+    if (tool) result = tool.content;
+    const delta = tool
+      ? { role: "assistant", content: "完成" }
+      : {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "id1",
+              type: "function",
+              function: { name: "list_sources", arguments: "{}" },
+            },
+          ],
+        };
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    for (const choice of [
+      { delta, finish_reason: null },
+      { delta: {}, finish_reason: tool ? "stop" : "tool_calls" },
+    ])
+      res.write(
+        "data: " +
+          JSON.stringify({
+            id: "mock",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "test",
+            choices: [{ index: 0, ...choice }],
+          }) +
+          "\n\n",
+      );
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr === "object");
+  const agent = assistant([], [], {
+    ZLHUB_API_KEY: "mock",
+    ZLHUB_MODEL: "test",
+    ZLHUB_BASE_URL: "http://127.0.0.1:" + addr.port,
+  });
+  const timer = setTimeout(() => agent.abort(), 7000);
+  try {
+    await agent.prompt("检查来源");
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(agent.state.messages.at(-1)?.role, "assistant");
+  assert.match(
+    JSON.stringify(result),
+    /\[\]/,
+    JSON.stringify(agent.state.messages).slice(-750),
+  );
+  assert.match(JSON.stringify(agent.state.messages), /完成/);
+});

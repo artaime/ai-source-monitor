@@ -119,11 +119,22 @@ export function notifications(
  DROP TRIGGER IF EXISTS remember_test;
  CREATE UNIQUE INDEX delivery_once ON deliveries(channelId,kind,ref) WHERE kind!='测试';
  COMMIT;`);
+  if (
+    !db
+      .prepare("PRAGMA table_info(events)")
+      .all()
+      .some((c) => c.name === "discovered")
+  )
+    db.exec(`BEGIN;
+      ALTER TABLE events ADD COLUMN discovered INTEGER;
+      ALTER TABLE events ADD COLUMN published INTEGER;
+      DROP TRIGGER IF EXISTS record_result;
+      COMMIT;`);
   db.exec(` CREATE TRIGGER IF NOT EXISTS record_result AFTER UPDATE OF result ON ranks
  WHEN NEW.fresh=1 AND NEW.feedback!=-1 AND json_extract(NEW.result,'$.level') IN ('重要','精选')
  BEGIN
- INSERT OR IGNORE INTO events(key,version,ready,title,address,result)
- SELECT NEW.key,NEW.version,notification_time(),a.title,a.address,NEW.result FROM articles a JOIN sources s ON s.id=a.source WHERE a.id=NEW.article AND s.removed=0;
+ INSERT OR IGNORE INTO events(key,version,ready,title,address,result,discovered,published)
+ SELECT NEW.key,NEW.version,notification_time(),a.title,a.address,NEW.result,a.added,a.published FROM articles a JOIN sources s ON s.id=a.source WHERE a.id=NEW.article AND s.removed=0;
  INSERT OR IGNORE INTO deliveries(kind,ref,token,due,updated,channelId)
  SELECT '提醒',e.id,hex(randomblob(16)),e.ready,e.ready,d.id FROM events e CROSS JOIN delivery_settings d
  WHERE changes()=1 AND e.key=NEW.key AND e.version=NEW.version AND d.url<>'' AND (d.level='精选' OR d.level=json_extract(e.result,'$.level'));
@@ -254,18 +265,26 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         }
       : null;
   }
-  let busy = false;
+  const busy = new Set<number>();
   async function work() {
-    if (busy) return;
-    busy = true;
+    schedule();
+    const due = db
+      .prepare(
+        "SELECT DISTINCT channelId FROM deliveries WHERE state IN ('待发送','等待重试') AND due<=? ORDER BY channelId",
+      )
+      .all(now());
+    await Promise.all(due.map((row) => deliver(Number(row.channelId))));
+  }
+  async function deliver(channelId: number) {
+    if (busy.has(channelId)) return;
+    busy.add(channelId);
     try {
-      schedule();
       for (let n = 0; n < 30; n++) {
         const row = db
           .prepare(
-            "SELECT * FROM deliveries WHERE state IN ('待发送','等待重试') AND due<=? ORDER BY due,id LIMIT 1",
+            "SELECT * FROM deliveries WHERE channelId=? AND state IN ('待发送','等待重试') AND due<=? ORDER BY due,id LIMIT 1",
           )
-          .get(now());
+          .get(channelId, now());
         if (!row) break;
         const body = payload(
           String(row.kind),
@@ -322,7 +341,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         );
       }
     } finally {
-      busy = false;
+      busy.delete(channelId);
     }
   }
   async function configure(o: Options) {
@@ -411,7 +430,15 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
     const keyword = ding
       ? (o.keyword?.trim() ?? (changed ? "" : old.keyword))
       : "";
-    if (busy && (changed || old.level !== o.level || !!old.daily !== o.daily))
+    if (
+      !creating &&
+      busy.has(old.id) &&
+      (changed ||
+        old.level !== o.level ||
+        !!old.daily !== o.daily ||
+        secret !== old.secret ||
+        keyword !== old.keyword)
+    )
       throw Error("投递中，请稍后再修改渠道");
     const last = Number(
       db.prepare("SELECT coalesce(max(id),0) id FROM events").get()!.id,
@@ -508,7 +535,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         .map((r) => report(r)),
       logs: db
         .prepare(
-          `SELECT d.channelId,c.name,d.id,d.kind,d.ref,d.state,d.updated,d.status,d.dingCode,d.tries,d.due,e.title
+          `SELECT d.channelId,c.name,d.id,d.kind,d.ref,d.state,d.updated,d.status,d.dingCode,d.tries,d.due,e.title,e.discovered,e.published,e.ready
            FROM deliveries d JOIN delivery_settings c ON c.id=d.channelId LEFT JOIN events e ON d.kind='提醒' AND d.ref=e.id
            ORDER BY d.updated DESC,d.id DESC LIMIT 100`,
         )
@@ -519,6 +546,9 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         kind: string;
         ref: number;
         title: string | null;
+        discovered: number | null;
+        published: number | null;
+        ready: number | null;
         state: string;
         updated: number;
         status: number;

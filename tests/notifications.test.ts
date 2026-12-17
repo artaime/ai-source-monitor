@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { notifications } from "../notifications.ts";
+import { deliveryStats, timing } from "../deliveryTiming.ts";
 import { dingMessage } from "../dingtalk.ts";
 import { ranking } from "../ranking.ts";
 import { openStore } from "../store.ts";
@@ -26,8 +27,8 @@ function fixture(send: Parameters<typeof notifications>[1]) {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE sources(id,removed,paused,name,checked,error,mode);
 INSERT INTO sources VALUES(1,0,0,'测试源',1,'超时','auto');
-CREATE TABLE articles(id,source,title,address,added);
-INSERT INTO articles VALUES(1,1,'标题','https://example.com',1);`);
+CREATE TABLE articles(id,source,title,address,added,published);
+INSERT INTO articles VALUES(1,1,'标题','https://example.com',1,NULL);`);
   ranking(db);
   let time = cutoff - 1;
   const start = () => notifications(db, send, () => time);
@@ -233,6 +234,60 @@ test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
   assert.equal(f.start().view().lastTest?.state, "已受理");
   assert.equal(JSON.parse(calls[4].body).kind, "测试");
   f.db.close();
+});
+test("不同渠道独立投递，同一渠道重复调度不重发，分别统计发现延迟和五分钟目标", async (t) => {
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  const sent: string[] = [];
+  const f = fixture(async (target) => {
+    sent.push(target.pathname);
+    if (target.pathname === "/secret") await hold;
+    return 202;
+  });
+  t.after(() => f.db.close());
+  const n = f.notify;
+  await n.configure(options);
+  await n.configure({
+    ...options,
+    channelId: 0,
+    name: "快渠道",
+    url: "https://oapi.dingtalk.com/robot/send?access_token=mock",
+  });
+  const start = cutoff - 600000;
+  f.db
+    .prepare("UPDATE articles SET added=?,published=?")
+    .run(start, start - 3600000);
+  f.at(start + 60000);
+  f.record(1);
+  f.at(start + 300000);
+  const running = n.work();
+  await n.work();
+  assert.equal(sent.length, 2);
+  const fast = n.view().logs.find((l) => l.name === "快渠道")!;
+  assert.equal(fast.state, "已受理");
+  assert.deepEqual(timing(fast), {
+    discovery: 3600000,
+    analysis: 60000,
+    delivery: 240000,
+    total: 300000,
+  });
+  assert.equal(deliveryStats(n.view().logs).pending, 1);
+  f.at(start + 300001);
+  release();
+  await running;
+  f.db.exec("UPDATE articles SET added=0,published=0");
+  const logs = f.start().view().logs;
+  assert.deepEqual(
+    deliveryStats([
+      ...logs,
+      { ...fast, kind: "测试" },
+      { ...fast, kind: "简报" },
+      { ...fast, discovered: null },
+      { ...fast, state: "结果未知" },
+      { ...fast, state: "失败" },
+    ]),
+    { onTime: 1, late: 1, pending: 0, unknown: 1, failed: 1, unmeasured: 1 },
+  );
 });
 test("升级保留旧机器人、加签和最近一次测试记录", () => {
   const db = new DatabaseSync(":memory:");

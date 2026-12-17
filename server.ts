@@ -27,8 +27,13 @@ app.get("/api/data", () => ({
 }));
 const running = new Map<string, ReturnType<typeof assistant>>();
 app.get("/api/sessions", () => db.manage.sessions());
+app.get("/api/notifications", () => db.notify.view());
 let supportsTools: boolean | null | undefined;
 type Input = {
+  time: string;
+  daily: boolean;
+  level: string;
+  clear?: boolean;
   session: string;
   token: string;
   phrase: string;
@@ -64,6 +69,16 @@ app.post<{ Body: Input; Params: { action: string } }>(
     if (typeof session !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(session))
       return res.code(400).send({ message: "会话无效" });
     try {
+      if (action === "notifications") {
+        await db.notify.configure(req.body);
+        return db.notify.view();
+      }
+      if (action === "testHook" || action === "retryHook") {
+        if (action === "testHook") db.notify.test();
+        else db.notify.retry(id, value);
+        await db.notify.work();
+        return db.notify.view();
+      }
       if (action === "history") return db.manage.history(session);
       if (action === "diagnose") return db.manage.diagnose(id);
       if (action === "repair") {
@@ -302,6 +317,13 @@ await app.listen({ port, host: "127.0.0.1" });
 console.log("Tech Radar http://127.0.0.1:" + port);
 tick();
 setInterval(tick, 30000);
+function deliver() {
+  void db.notify
+    .work()
+    .catch(() => console.warn("通知任务未完成，请检查投递记录"));
+}
+deliver();
+setInterval(deliver, 5000);
 if (configured)
   setInterval(
     () =>

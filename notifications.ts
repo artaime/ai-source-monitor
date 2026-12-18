@@ -139,13 +139,15 @@ export function notifications(
  UNIQUE(ruleId,key,version));
  CREATE INDEX IF NOT EXISTS alert_queue ON alert_jobs(state,retry);
  CREATE INDEX IF NOT EXISTS alert_version ON alert_jobs(channelId,key,version);
- CREATE TRIGGER IF NOT EXISTS cancel_alert AFTER DELETE ON alert_rules BEGIN
+ DROP TRIGGER IF EXISTS cancel_alert;
+ DROP TRIGGER IF EXISTS send_match;
+ CREATE TRIGGER cancel_alert AFTER DELETE ON alert_rules BEGIN
  UPDATE deliveries SET state='已取消' WHERE kind='条件提醒' AND channelId=OLD.channelId
  AND state IN ('待发送','等待重试','结果未知','失败') AND ref IN (SELECT id FROM alert_jobs WHERE ruleId=OLD.id);
- UPDATE alert_jobs SET state='已取消',summary=NULL,previous=NULL WHERE ruleId=OLD.id AND state='待判断';
+ UPDATE alert_jobs SET state='已取消',summary=NULL,previous=NULL WHERE ruleId=OLD.id AND state IN ('待判断','待评级');
  END;
  CREATE TRIGGER IF NOT EXISTS send_match AFTER UPDATE OF state ON alert_jobs
- WHEN NEW.state='命中' AND OLD.state='待判断' BEGIN
+ WHEN NEW.state='命中' AND OLD.state IN ('待判断','待评级') BEGIN
  INSERT OR IGNORE INTO deliveries(kind,ref,token,due,updated,channelId)
  VALUES('条件提醒',NEW.id,hex(randomblob(16)),notification_time(),notification_time(),NEW.channelId);
  END;
@@ -165,6 +167,15 @@ export function notifications(
  END;
 CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.kind='测试'
     BEGIN UPDATE delivery_settings SET testId=NEW.id WHERE id=NEW.channelId; END;`);
+  if (
+    !db
+      .prepare("PRAGMA table_info(alert_rules)")
+      .all()
+      .some((c) => c.name === "levels")
+  )
+    db.exec(
+      "ALTER TABLE alert_rules ADD COLUMN levels TEXT NOT NULL DEFAULT '[]'",
+    );
   const groups = briefings(db, now);
   function activeIds() {
     return db
@@ -207,7 +218,10 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
     if (kind === "条件提醒") {
       const match = db
         .prepare(
-          "SELECT s.name,j.title,j.address,j.evidence FROM alert_jobs j JOIN alert_rules a ON j.ruleId=a.id JOIN sources s ON s.id=a.source WHERE j.id=? AND a.channelId=? AND j.state='命中' AND s.removed=0",
+          `SELECT s.name,j.title,j.address,j.evidence FROM alert_jobs j JOIN alert_rules a ON j.ruleId=a.id JOIN sources s ON s.id=a.source
+          LEFT JOIN ranks r ON r.key=j.key AND r.version=j.version
+          WHERE j.id=? AND a.channelId=? AND j.state='命中' AND s.removed=0
+          AND (a.levels='[]' OR coalesce(r.manualLevel,json_extract(r.result,'$.level')) IN (SELECT value FROM json_each(a.levels)))`,
         )
         .get(ref, channelId);
       return match

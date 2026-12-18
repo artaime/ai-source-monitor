@@ -79,6 +79,7 @@ type Input = {
   ruleId: number;
   briefing: import("./briefings.ts").Briefing;
   condition: string | null;
+  levels?: string[];
   sources?: number[];
   level: string;
   clear?: boolean;
@@ -137,11 +138,16 @@ app.post<{ Body: Input; Params: { action: string } }>(
           req.body.sources ?? req.body.source,
           req.body.channelId,
           req.body.condition,
+          req.body.levels,
         );
         return db.notify.view();
       }
       if (action === "editAlert") {
-        db.manage.editAlert(req.body.ruleId, req.body.condition);
+        db.manage.editAlert(
+          req.body.ruleId,
+          req.body.condition,
+          req.body.levels,
+        );
         return db.notify.view();
       }
       if (action === "notifications") {
@@ -401,6 +407,7 @@ app.post<{ Body: Input; Params: { action: string } }>(
                 title: receipt.title,
                 channel: receipt.channel,
                 condition: receipt.condition,
+                levels: receipt.levels,
                 active: receipt.active,
               },
             })),

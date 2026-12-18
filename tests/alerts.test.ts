@@ -442,3 +442,118 @@ test("机器人变更使确认卡失效，拒绝不生效，取消规则撤销�
     store.close();
   }
 });
+
+test("分级条件独立判断，等待同版本评级，人工优先，投递前再次检查", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "radar-graded-")),
+    file = join(dir, "db.sqlite");
+  const judged: string[] = [];
+  const store = openStore(
+    file,
+    undefined,
+    async (item) => ({
+      level: item.title === "普通内容" ? "普通" : "重要",
+      summary: "测试",
+      evidence: "正文",
+      reason: "测试",
+    }),
+    async (_, item) => {
+      judged.push(item.title);
+      return item.title === "无关" ? null : item.title;
+    },
+  );
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const source = store.save(feed("基线"), url, 60);
+  await store.notify.configure(channel);
+  store.rank.setAutoAnalysis(source, true, 1);
+  assert.throws(
+    () => store.manage.addAlert(source, 1, "活动", ["未分级"]),
+    /等级/,
+  );
+  store.manage.addAlert(source, 1, "活动", ["重要"]);
+  const rule = () => store.notify.view().channels[0].alerts[0];
+  const id = (name: string) =>
+    store.articles().find((a) => a.title === name)!.id;
+  const count = () => store.notify.view().logs.length;
+  store.save(feed("活动一"), url, 60, source);
+  await store.alerts.work();
+  assert.equal(rule().waiting, 1);
+  assert.equal(count(), 0);
+  await store.rank.work();
+  await store.alerts.work();
+  assert.equal(count(), 1);
+  store.save(feed("活动二", "普通内容", "无关", "手动覆盖"), url, 60, source);
+  await store.rank.work();
+  assert.equal(store.rank.settings().auto[source].used, 1);
+  store.rank.grade(id("手动覆盖"), "精选");
+  for (const title of ["普通内容", "无关", "手动覆盖"])
+    await store.rank.run(id(title));
+  for (let i = 0; i < 4; i++) await store.alerts.work();
+  assert.equal(count(), 1);
+  assert.equal(rule().waiting, 1);
+  store.rank.grade(id("活动二"), "重要");
+  await store.alerts.work();
+  assert.equal(count(), 2);
+  assert.equal(rule().waiting, 0);
+  assert.equal(judged.length, 5);
+  store.rank.grade(id("活动一"), "普通");
+  const raw = new DatabaseSync(file);
+  const sent: string[] = [];
+  try {
+    const notify = notifications(raw, async (_, __, body) => {
+      sent.push(body);
+      return 200;
+    });
+    await notify.work();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /活动二/);
+  } finally {
+    raw.close();
+  }
+});
+test("分级条件不会套用后续修订的评级，编辑和关闭取消等待，旧规则默认不限", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "radar-grade-migrate-")),
+    file = join(dir, "db.sqlite");
+  const seed = openStore(file);
+  await seed.notify.configure(channel);
+  seed.close();
+  const raw = new DatabaseSync(file);
+  raw.exec(
+    "ALTER TABLE alert_rules DROP COLUMN levels; INSERT INTO alert_rules(source,channelId,condition) VALUES(1,1,'原条件')",
+  );
+  raw.close();
+  const db = openStore(
+    file,
+    undefined,
+    undefined,
+    async (_, item) => item.summary,
+  );
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const id = db.save(price("100"), "pricing", 30, undefined, region);
+  const rule = () => db.notify.view().channels[0].alerts[0];
+  assert.deepEqual(rule().levels, []);
+  db.manage.editAlert(rule().ruleId, "原条件", ["精选"]);
+  db.save(price("80"), "pricing", 30, id, region);
+  await db.alerts.work();
+  assert.equal(rule().waiting, 1);
+  db.save(price("70"), "pricing", 30, id, region);
+  db.rank.grade(db.articles()[0].id, "精选");
+  await db.alerts.work();
+  assert.equal(db.notify.view().logs.length, 1);
+  assert.equal(rule().waiting, 0);
+  db.rank.grade(db.articles()[0].id, null);
+  db.save(price("60"), "pricing", 30, id, region);
+  await db.alerts.work();
+  assert.equal(rule().waiting, 1);
+  db.manage.editAlert(rule().ruleId, "新条件");
+  assert.deepEqual(rule().levels, ["精选"]);
+  assert.equal(rule().waiting, 0);
+  db.rank.grade(db.articles()[0].id, "精选");
+  await db.alerts.work();
+  assert.equal(db.notify.view().logs.length, 1);
+});

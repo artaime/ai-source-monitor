@@ -1745,6 +1745,9 @@ function Assist({
           <details open={alert.active && alert.condition.length <= 180}>
             <summary>查看通知条件</summary>
             <p>{alert.condition}</p>
+            {!!alert.levels?.length && (
+              <p>等级筛选 · {alert.levels.join("、")}</p>
+            )}
           </details>
         )}
         {!alert.condition ? (
@@ -2038,6 +2041,17 @@ function Assist({
                     <ul>
                       {alert.previous && <li>原条件　{alert.previous}</li>}
                       {alert.condition && <li>通知条件　{alert.condition}</li>}
+                      {!!alert.previousLevels?.length && (
+                        <li>原等级　{alert.previousLevels.join("、")}</li>
+                      )}
+                      {alert.condition && (
+                        <li>
+                          等级筛选　{alert.levels?.join("、") || "不限"}
+                          {alert.levels?.length
+                            ? "，等待实际评级，手动优先"
+                            : ""}
+                        </li>
+                      )}
                     </ul>
                     <small>
                       {alert.condition ? (

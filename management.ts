@@ -5,7 +5,7 @@ import { repairable, testRepair, type Repair } from "./repair.ts";
 import { checkRule, type Feed, type collect } from "./feed.ts";
 import type { Preference } from "./analysis.ts";
 import { isDingTalk } from "./dingtalk.ts";
-import { alertRules } from "./alerts.ts";
+import { alertRules, checkedLevels } from "./alerts.ts";
 
 export type SourceEdit = Pick<
   Source,
@@ -20,6 +20,8 @@ type EditPreview = {
 };
 
 type AlertPreview = {
+  levels?: string[];
+  previousLevels?: string[];
   channelId: number;
   name: string;
   paused: boolean;
@@ -27,6 +29,7 @@ type AlertPreview = {
   condition: string | null;
 };
 export type AlertReceipt = {
+  levels?: string[];
   title: string;
   channel: string;
   channelId: number;
@@ -173,19 +176,27 @@ export function management(
     action: "create" | "update" | "remove",
     condition: string | undefined,
     session: string,
+    levels?: string[],
   ) {
     const channel = dingChannels().find((c) => c.id === channelId);
     if (!channel) throw Error("请选择已配置的钉钉群");
     if (!["create", "update", "remove"].includes(action))
       throw Error("通知操作无效");
-    const previous =
-      channel.alerts.find((a) => a.source === id)?.condition ?? null;
+    const current = channel.alerts.find((a) => a.source === id);
+    const previous = current?.condition ?? null;
+    const filter = checkedLevels(
+      levels === undefined ? current?.levels : levels,
+    );
     if (action === "create" && previous)
       throw Error("已有条件，请核对后再申请修改");
     if (action !== "create" && !previous)
       throw Error("该来源在此群没有自定义通知");
     const next = action === "remove" ? null : checkedCondition(condition);
-    if (previous === next) throw Error("通知条件没有变化");
+    if (
+      previous === next &&
+      JSON.stringify(filter) === JSON.stringify(current?.levels)
+    )
+      throw Error("通知条件没有变化");
     return savePreview(
       id,
       "alert",
@@ -196,25 +207,34 @@ export function management(
         paused: !!db.prepare("SELECT paused FROM sources WHERE id=?").get(id)
           ?.paused,
         previous,
+        previousLevels: current?.levels,
+        levels: filter,
         condition: next,
       },
       null,
     );
   }
-  function setAlert(id: number, channelId: number, condition: string | null) {
+  function setAlert(
+    id: number,
+    channelId: number,
+    condition: string | null,
+    levels?: string[],
+  ) {
+    const filter = checkedLevels(levels);
     db.prepare("DELETE FROM alert_rules WHERE source=? AND channelId=?").run(
       id,
       channelId,
     );
     if (condition)
       db.prepare(
-        "INSERT INTO alert_rules(source,channelId,condition) VALUES(?,?,?)",
-      ).run(id, channelId, condition);
+        "INSERT INTO alert_rules(source,channelId,condition,levels) VALUES(?,?,?,?)",
+      ).run(id, channelId, condition, JSON.stringify(filter));
   }
   function addAlert(
     source: number | number[],
     channelId: number | undefined,
     condition: unknown,
+    levels?: string[],
   ) {
     const ids = [...new Set(Array.isArray(source) ? source : [source])];
     const exists = db.prepare("SELECT 1 FROM sources WHERE id=? AND removed=0");
@@ -228,22 +248,35 @@ export function management(
     if (channel.alerts.some((a) => ids.includes(a.source)))
       throw Error("所选来源已有通知条件，请重新选择或直接编辑");
     db.prepare(
-      "INSERT INTO alert_rules(source,channelId,condition) SELECT value,?,? FROM json_each(?)",
-    ).run(channel.id, checkedCondition(condition), JSON.stringify(ids));
+      "INSERT INTO alert_rules(source,channelId,condition,levels) SELECT value,?,?,? FROM json_each(?)",
+    ).run(
+      channel.id,
+      checkedCondition(condition),
+      JSON.stringify(checkedLevels(levels)),
+      JSON.stringify(ids),
+    );
   }
-  function editAlert(ruleId: number, condition: string | null) {
+  function editAlert(
+    ruleId: number,
+    condition: string | null,
+    levels?: string[],
+  ) {
     if (!Number.isSafeInteger(ruleId)) throw Error("通知条件无效");
     const next = condition === null ? null : checkedCondition(condition);
     db.exec("BEGIN IMMEDIATE");
     try {
       const rule = db
         .prepare(
-          "SELECT source,channelId,condition FROM alert_rules WHERE id=?",
+          "SELECT source,channelId,condition,levels FROM alert_rules WHERE id=?",
         )
         .get(ruleId);
       if (!rule) throw Error("通知条件已变化，请刷新后重新编辑");
-      if (next !== rule.condition)
-        setAlert(Number(rule.source), Number(rule.channelId), next);
+      const filter =
+        levels === undefined
+          ? JSON.parse(String(rule.levels))
+          : checkedLevels(levels);
+      if (next !== rule.condition || JSON.stringify(filter) !== rule.levels)
+        setAlert(Number(rule.source), Number(rule.channelId), next, filter);
       db.exec("COMMIT");
     } catch (e) {
       db.exec("ROLLBACK");
@@ -585,7 +618,7 @@ export function management(
           if (op === "alert") {
             const alert = JSON.parse(String(saved.preview)) as AlertPreview;
             const { channelId, condition } = alert;
-            setAlert(id, channelId, condition);
+            setAlert(id, channelId, condition, alert.levels);
             receipt = {
               title: !condition
                 ? "自定义通知已关闭"
@@ -593,6 +626,7 @@ export function management(
                   ? "自定义通知已更新"
                   : "自定义通知已开启",
               channel: alert.name,
+              levels: alert.levels,
               channelId,
               condition,
               ruleId: condition
@@ -764,7 +798,7 @@ export function management(
             // Earlier versions discarded the preview. Show only an unambiguous current rule.
             const rules = db
               .prepare(
-                `SELECT r.id,r.channelId,r.condition,d.name channel,s.name
+                `SELECT r.id,r.channelId,r.condition,r.levels,d.name channel,s.name
               FROM alert_rules r JOIN sources s ON s.id=r.source JOIN delivery_settings d ON d.id=r.channelId
               WHERE r.source=? AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.source=r.source
                 AND a.op IN ('alert','purge') AND a.status='已执行' AND a.decided>?) LIMIT 2`,
@@ -778,6 +812,7 @@ export function management(
                 channel: String(rule.channel),
                 channelId: Number(rule.channelId),
                 condition: String(rule.condition),
+                levels: JSON.parse(String(rule.levels)),
                 ruleId: Number(rule.id),
                 active: true,
               };

@@ -56,16 +56,29 @@ async function judge(condition: string, item: Change) {
   );
 }
 
+export function checkedLevels(levels: unknown = []): string[] {
+  if (
+    !Array.isArray(levels) ||
+    levels.some((l) => !["重要", "精选", "普通"].includes(l))
+  )
+    throw Error("条件通知等级只能选择重要、精选或普通，留空不限");
+  return [...new Set(levels)];
+}
+
 export function alertRules(db: DatabaseSync, channelId: number) {
   return db
     .prepare(
-      `SELECT a.id ruleId,a.source,a.condition,
+      `SELECT a.id ruleId,a.source,a.condition,a.levels,
+    count(j.id) FILTER(WHERE j.state='待评级') waiting,
     count(j.id) FILTER(WHERE j.state='待判断') pending,
     count(j.id) FILTER(WHERE j.state='判断失败') failed
     FROM alert_rules a LEFT JOIN alert_jobs j ON j.ruleId=a.id
     WHERE a.channelId=? GROUP BY a.id ORDER BY a.source`,
     )
-    .all(channelId) as {
+    .all(channelId)
+    .map((row) => ({ ...row, levels: JSON.parse(String(row.levels)) })) as {
+    levels: string[];
+    waiting: number;
     ruleId: number;
     source: number;
     condition: string;
@@ -89,12 +102,22 @@ export function alerts(
     ).run(previous ? JSON.stringify(previous) : null, article);
   }
 
+  // Judge once independently of the automatic analysis budget. Only the
+  // effective grade for this exact revision can release its delivery.
+  const release = db.prepare(`UPDATE alert_jobs AS j SET state=CASE
+    WHEN r.key IS NULL THEN '已取消'
+    WHEN coalesce(r.manualLevel,json_extract(r.result,'$.level')) IN (SELECT value FROM json_each(a.levels)) THEN '命中'
+    ELSE '未命中' END
+    FROM alert_rules a, alert_jobs q LEFT JOIN ranks r ON r.key=q.key AND r.version=q.version
+    WHERE j.id=q.id AND a.id=q.ruleId AND q.state='待评级'
+    AND (r.key IS NULL OR r.manualLevel IS NOT NULL OR r.result IS NOT NULL)`);
   let busy = false;
   async function work() {
     if (busy) return;
+    release.run();
     const row = db
       .prepare(
-        `SELECT j.*,a.condition,s.name FROM alert_jobs j
+        `SELECT j.*,a.condition,a.levels,s.name FROM alert_jobs j
       JOIN alert_rules a ON a.id=j.ruleId JOIN sources s ON s.id=j.source
       WHERE j.state='待判断' AND j.retry<=? AND s.removed=0 AND s.paused=0
       ORDER BY j.id LIMIT 1`,
@@ -116,7 +139,12 @@ export function alerts(
       db.prepare(
         `UPDATE alert_jobs SET state=?,evidence=?,summary=NULL,previous=NULL
         WHERE id=? AND state='待判断'`,
-      ).run(evidence ? "命中" : "未命中", evidence, row.id);
+      ).run(
+        evidence ? (row.levels === "[]" ? "命中" : "待评级") : "未命中",
+        evidence,
+        row.id,
+      );
+      if (evidence && row.levels !== "[]") release.run();
     } catch {
       db.prepare(
         `UPDATE alert_jobs SET attempts=attempts+1,retry=?,

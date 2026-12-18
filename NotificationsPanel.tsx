@@ -139,6 +139,41 @@ function ChannelField({
   );
 }
 
+function AlertLevels({
+  value,
+  onChange,
+}: {
+  value: string[];
+  onChange: (v: string[]) => void;
+}) {
+  return (
+    <div className="alertLevels" role="group" aria-label="通知等级">
+      <b>通知等级</b>
+      {["重要", "精选", "普通"].map((level) => (
+        <label key={level}>
+          <input
+            type="checkbox"
+            checked={value.includes(level)}
+            onChange={(e) =>
+              onChange(
+                e.target.checked
+                  ? [...value, level]
+                  : value.filter((l) => l !== level),
+              )
+            }
+          />
+          {level}
+        </label>
+      ))}
+      <small>
+        {value.length
+          ? "内容命中后还需匹配所选等级，手动评级优先。未开启自动分析的来源需手动评级或分析。"
+          : "不勾选则不限等级，内容命中即可推送。"}
+      </small>
+    </div>
+  );
+}
+
 function AddCondition({
   channel,
   sources,
@@ -150,16 +185,22 @@ function AddCondition({
   sources: SourceOption[];
   busy: boolean;
   request?: ViewRequest;
-  save: (sources: number[], condition: string) => Promise<boolean>;
+  save: (
+    sources: number[],
+    condition: string,
+    levels: string[],
+  ) => Promise<boolean>;
 }) {
   const [ids, select] = useState<number[] | null>(null),
-    [condition, type] = useState("");
+    [condition, type] = useState(""),
+    [levels, setLevels] = useState<string[]>([]);
   const available = sources.filter(
     (s) => !channel.alerts.some((a) => a.source === s.id),
   );
   function open(initial: number[] = []) {
     select(initial);
     type("");
+    setLevels([]);
   }
   useEffect(() => {
     if (request)
@@ -202,6 +243,7 @@ function AddCondition({
             onChange={(e) => type(e.target.value)}
             placeholder="例如，只通知正式发布的新版本，排除预发布和草稿。"
           />
+          <AlertLevels value={levels} onChange={setLevels} />
           <small>
             所选来源共用这条条件，保存后可分别编辑。AI
             独立判断后续新增和修订，不受自动分析开关和上限影响。
@@ -217,7 +259,7 @@ function AddCondition({
                 !condition.trim()
               }
               onClick={async () => {
-                if (await save(ids, condition)) select(null);
+                if (await save(ids, condition, levels)) select(null);
               }}
             >
               保存条件{ids.length > 1 && "（" + ids.length + " 个来源）"}
@@ -240,17 +282,30 @@ function AlertCondition({
   name: string;
   request?: ViewRequest;
   busy: boolean;
-  save: (ruleId: number, condition: string | null) => Promise<boolean>;
+  save: (
+    ruleId: number,
+    condition: string | null,
+    levels: string[],
+  ) => Promise<boolean>;
 }) {
-  const [draft, edit] = useState<{ ruleId: number; condition: string }>();
+  const [draft, edit] = useState<{
+    ruleId: number;
+    condition: string;
+    levels: string[];
+  }>();
   function start() {
-    edit({ ruleId: rule.ruleId, condition: rule.condition });
+    edit({
+      ruleId: rule.ruleId,
+      condition: rule.condition,
+      levels: rule.levels,
+    });
   }
   useEffect(() => {
     if (request) start();
   }, [request]);
   async function commit(condition: string | null) {
-    if (draft && (await save(draft.ruleId, condition))) edit(undefined);
+    if (draft && (await save(draft.ruleId, condition, draft.levels)))
+      edit(undefined);
   }
   return (
     <div className="hookStatus customAlert">
@@ -277,6 +332,10 @@ function AlertCondition({
             value={draft.condition}
             disabled={busy}
             onChange={(e) => edit({ ...draft, condition: e.target.value })}
+          />
+          <AlertLevels
+            value={draft.levels}
+            onChange={(levels) => edit({ ...draft, levels })}
           />
           {draft.ruleId !== rule.ruleId ? (
             <small role="alert">条件已变化，请取消后重新编辑。</small>
@@ -308,7 +367,8 @@ function AlertCondition({
                 busy ||
                 draft.ruleId !== rule.ruleId ||
                 !draft.condition.trim() ||
-                draft.condition.trim() === rule.condition
+                (draft.condition.trim() === rule.condition &&
+                  JSON.stringify(draft.levels) === JSON.stringify(rule.levels))
               }
               onClick={() => commit(draft.condition)}
             >
@@ -320,7 +380,9 @@ function AlertCondition({
         <>
           <div>{rule.condition}</div>
           <small>
-            该来源按此条件即时推送
+            该来源按此条件即时推送 ·{" "}
+            {rule.levels.length ? "仅" + rule.levels.join("、") : "不限等级"}
+            {rule.waiting > 0 && ` · ${rule.waiting} 条待评级`}
             {rule.pending > 0 && ` · ${rule.pending} 条待判断`}
             {rule.failed > 0 && ` · ${rule.failed} 条判断失败`}
           </small>
@@ -747,8 +809,13 @@ export function Notifications({
                         ? request
                         : undefined
                     }
-                    save={(sources, condition) =>
-                      act("addAlert", { channelId: c.id, sources, condition })
+                    save={(sources, condition, levels) =>
+                      act("addAlert", {
+                        channelId: c.id,
+                        sources,
+                        condition,
+                        levels: levels.length ? levels : undefined,
+                      })
                     }
                   />
                 )}
@@ -768,8 +835,8 @@ export function Notifications({
                         : undefined
                     }
                     busy={busy}
-                    save={(ruleId, condition) =>
-                      act("editAlert", { ruleId, condition })
+                    save={(ruleId, condition, levels) =>
+                      act("editAlert", { ruleId, condition, levels })
                     }
                   />
                 ))}

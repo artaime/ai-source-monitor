@@ -162,8 +162,16 @@ try {
     await click("全选当前结果");
     await click("确认选择");
     await page.getByLabel("通知条件").fill("只通知正式版本");
+    const levels = page.getByRole("group", { name: "通知等级" });
+    await levels.getByLabel("重要").check();
     await click("保存条件");
     await page.getByText("只通知正式版本", { exact: true }).waitFor();
+    await page.getByText(/即时推送 · 仅重要/).waitFor();
+    await click("编辑条件");
+    assert.ok(await levels.getByLabel("重要").isChecked());
+    await levels.getByLabel("精选").check();
+    await click("保存条件");
+    await page.getByText(/即时推送 · 仅重要、精选/).waitFor();
     await click("编辑条件");
     page.once("dialog", (d) => d.accept());
     await click("关闭此条件");

@@ -1,3 +1,4 @@
+import { gunzipSync, brotliDecompressSync, inflateSync } from "node:zlib";
 import { load } from "cheerio";
 import { lookup } from "node:dns/promises";
 import { get } from "node:https";
@@ -27,6 +28,23 @@ export async function publicEndpoint(url: URL) {
     throw Error("无法访问非公网地址");
   return addresses.find((a) => a.family === 4) ?? addresses[0];
 }
+const maxBytes = 5_000_000;
+export function decodeBody(body: Buffer, encoding = "identity") {
+  if (body.length > maxBytes) throw Error("响应超过 5 MB");
+  const options = { maxOutputLength: maxBytes };
+  switch (encoding.trim().toLowerCase()) {
+    case "identity":
+      return body.toString();
+    case "gzip":
+      return gunzipSync(body, options).toString();
+    case "br":
+      return brotliDecompressSync(body, options).toString();
+    case "deflate":
+      return inflateSync(body, options).toString();
+    default:
+      throw Error("不支持的响应压缩格式");
+  }
+}
 export async function download(address: string, depth = 0): Promise<string> {
   const url = new URL(address);
   const { address: ip, family } = await publicEndpoint(url);
@@ -41,7 +59,7 @@ export async function download(address: string, depth = 0): Promise<string> {
           lookup: (_, __, cb) => cb(null, ip, family),
           headers: {
             "User-Agent": "TechRadar/0.1",
-            "Accept-Encoding": "identity",
+            "Accept-Encoding": "gzip, br, deflate",
           },
           signal: AbortSignal.timeout(15000),
         },
@@ -62,10 +80,13 @@ export async function download(address: string, depth = 0): Promise<string> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of response) {
-    if ((size += chunk.length) > 5000000) throw Error("响应超过 5 MB");
+    if ((size += chunk.length) > maxBytes) throw Error("响应超过 5 MB");
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString();
+  return decodeBody(
+    Buffer.concat(chunks),
+    response.headers["content-encoding"],
+  );
 }
 const clean = (s: unknown) =>
   String(s ?? "")

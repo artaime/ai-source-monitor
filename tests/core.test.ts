@@ -1,10 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { publicAddress, parse } from "../feed.ts";
+import { gzipSync, brotliCompressSync, deflateSync } from "node:zlib";
+import { publicAddress, parse, decodeBody } from "../feed.ts";
 import { openStore } from "../store.ts";
 import { assistant, route } from "../agent.ts";
 
+test("采集解压支持 gzip、br、deflate，限制解压后体积并拒绝损坏的数据", () => {
+  const text = "订阅正文".repeat(12);
+  assert.equal(decodeBody(Buffer.from(text)), text);
+  assert.equal(decodeBody(gzipSync(text), "gzip"), text);
+  assert.equal(decodeBody(brotliCompressSync(text), "br"), text);
+  assert.equal(decodeBody(deflateSync(text), "deflate"), text);
+  assert.throws(() => decodeBody(gzipSync(Buffer.alloc(5000001)), "gzip"));
+  assert.throws(() => decodeBody(Buffer.from("broken"), "gzip"));
+  assert.throws(() => decodeBody(Buffer.alloc(5000001)));
+});
 test("订阅基线、增量、重复、失败和暂停", async () => {
   const url = "https://example.org/";
   let count = 10;

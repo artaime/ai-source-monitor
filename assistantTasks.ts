@@ -1,22 +1,41 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import {
+  completeSteps,
+  preparePlan,
+  previewSteps,
+  type Receipt,
+  type Workflow,
+} from "./taskPlan.ts";
+import type { collect, Feed, Rule } from "./feed.ts";
+import { checkedLevels } from "./alerts.ts";
 import type { Source } from "./store.ts";
 import type { management } from "./management.ts";
 import type { ranking } from "./ranking.ts";
 import type { Briefing } from "./briefings.ts";
 import type { notifications } from "./notifications.ts";
 
-type Services = {
+export type Services = {
   manage: ReturnType<typeof management>;
   rank: ReturnType<typeof ranking>;
   notify: ReturnType<typeof notifications>;
-  sources: () => Source[];
+  sources: (all?: boolean) => Source[];
+  save: (
+    feed: Feed,
+    url: string,
+    minutes: number,
+    id: undefined,
+    rule: Rule,
+    category: string,
+    baseline: boolean,
+    initialLimit: number,
+  ) => number;
   check: (s: Source) => Promise<boolean | undefined>;
   configure: (id: number, paused: boolean, minutes: number) => void;
   group: (id: number, category: string) => void;
   mark: (id: number, field: "star" | "seen", value: boolean) => void;
 };
-type Task =
+export type Task =
   | {
       kind: "news";
       ids: number[];
@@ -33,6 +52,9 @@ type Task =
       paused?: boolean;
       channelId?: number;
       condition?: string;
+      replaceRuleId?: number;
+      levels?: string[];
+      manualRating?: boolean;
     }
   | { kind: "analyze"; ids: number[] }
   | { kind: "check"; ids: number[] }
@@ -41,6 +63,7 @@ type Task =
   | ({
       kind: "briefing";
       action: "create" | "update" | "remove";
+      manualRating?: boolean;
     } & Partial<Briefing>)
   | {
       kind: "channel" | "test" | "retry" | "removeChannel";
@@ -49,7 +72,17 @@ type Task =
       name?: string;
     };
 
+type Result = void | string | { status: string; result: string };
+export type Prepared = {
+  title: string;
+  lines: string[];
+  steps?: Receipt[];
+  proof?: unknown;
+  success?: string;
+  run: () => Result | Promise<Result>;
+};
 export type TaskCard = {
+  steps?: Receipt[];
   token: string;
   created: number;
   title: string;
@@ -74,17 +107,21 @@ function flag(value: boolean | undefined) {
   return value;
 }
 function atomic(db: DatabaseSync, change: () => void) {
-  db.exec("BEGIN IMMEDIATE");
+  db.exec("SAVEPOINT assistant_change");
   try {
     change();
-    db.exec("COMMIT");
+    db.exec("RELEASE assistant_change");
   } catch (error) {
-    db.exec("ROLLBACK");
+    db.exec("ROLLBACK TO assistant_change; RELEASE assistant_change");
     throw error;
   }
 }
 
-export function assistantTasks(db: DatabaseSync, store: Services) {
+export function assistantTasks(
+  db: DatabaseSync,
+  store: Services,
+  fetchFeed: typeof collect,
+) {
   const { manage, rank, notify } = store;
   db.exec(`CREATE TABLE IF NOT EXISTS assistant_tasks(
     token TEXT PRIMARY KEY, session TEXT, created INTEGER, task TEXT, signature TEXT,
@@ -95,7 +132,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
       SELECT RAISE(ABORT,'会话正在执行'); END;
     CREATE TRIGGER IF NOT EXISTS clear_chat_tasks AFTER DELETE ON chat BEGIN
       DELETE FROM assistant_tasks WHERE session=old.session; END;
-    UPDATE assistant_tasks SET status='已中断',result='请检查实际结果，未自动重试' WHERE status='执行中';`);
+    UPDATE assistant_tasks SET task='{}',status='已中断',result='请检查实际结果，未自动重试' WHERE status='执行中';`);
 
   function destination(id: number) {
     if (!Number.isSafeInteger(id)) throw Error("请选择通知渠道");
@@ -109,17 +146,12 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
       .get(id);
     return { c, proof };
   }
-  type Result = void | string | { status: string; result: string };
   function plan(
     t: Task,
     session: string,
-  ): {
-    title: string;
-    lines: string[];
-    proof?: unknown;
-    success?: string;
-    run: () => Result | Promise<Result>;
-  } {
+    sourceStamp = manage.stamp,
+    newSourceLabel?: (id: number) => string | undefined,
+  ): Prepared {
     if (t.kind === "repair") {
       const { source, repairable } = manage.diagnose(t.id);
       if (!repairable) throw Error("当前来源无需或无法修复");
@@ -223,8 +255,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
       });
       const lines = rows.map(
         (s) =>
-          "#" +
-          s.id +
+          (newSourceLabel?.(s.id) ?? "#" + s.id) +
           " " +
           s.name +
           " · " +
@@ -234,7 +265,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
           " 分钟" +
           (s.paused ? " · 暂停" : ""),
       );
-      const stamps = rows.map((s) => manage.stamp(s.id));
+      const stamps = rows.map((s) => sourceStamp(s.id));
       if (t.kind === "check") {
         if (rows.some((s) => s.paused)) throw Error("请先恢复已暂停的来源");
         return {
@@ -244,7 +275,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
           run: async () => {
             const failed: number[] = [];
             for (const [i, s] of rows.entries())
-              if (stamps[i] !== manage.stamp(s.id) || !(await store.check(s)))
+              if (stamps[i] !== sourceStamp(s.id) || !(await store.check(s)))
                 failed.push(s.id);
             return outcome(rows.length, failed, "可在消息源中查看检查状态。");
           },
@@ -265,7 +296,13 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
         changes.push(t.paused ? "暂停采集" : "恢复采集");
       const target =
         t.channelId !== undefined ? destination(t.channelId) : null;
-      if (target || t.condition !== undefined) {
+      const levels = checkedLevels(t.levels);
+      if (
+        target ||
+        t.condition !== undefined ||
+        levels.length ||
+        t.replaceRuleId !== undefined
+      ) {
         if (
           !target?.c.ding ||
           typeof t.condition !== "string" ||
@@ -273,10 +310,35 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
           t.condition.length > 1500
         )
           throw Error("请选择钉钉渠道并填写完整条件");
-        if (target.c.alerts.some((a) => t.ids.includes(a.source)))
+        if (t.replaceRuleId !== undefined) {
+          const previous = target.c.alerts.find(
+            (a) => a.ruleId === t.replaceRuleId && a.source === t.ids[0],
+          );
+          if (t.ids.length !== 1 || !previous)
+            throw Error("原通知条件已变化，请重新核对");
+          if (
+            previous.condition === t.condition.trim() &&
+            JSON.stringify(previous.levels) === JSON.stringify(levels)
+          )
+            throw Error("通知条件没有变化");
+          changes.push(
+            "原条件 · " +
+              previous.condition +
+              " · " +
+              (previous.levels.join("、") || "不限等级"),
+            "变更后取消原条件的待处理和待发送任务。",
+          );
+        } else if (target.c.alerts.some((a) => t.ids.includes(a.source)))
           throw Error("已有自定义通知，请单独核对修改，避免覆盖");
         changes.push(
           "通知「" + target.c.name + "」 · " + t.condition,
+          ...(levels.length
+            ? [
+                "等级筛选 · 仅" +
+                  levels.join("、") +
+                  "，手动评级优先。条件命中后等待同一版本的评级。",
+              ]
+            : []),
           "每条新增或修订交给 ZLHub 判断。该群对这些来源只按此条件即时推送。",
         );
       }
@@ -287,7 +349,10 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
           t.category === undefined &&
           t.minutes === undefined &&
           t.paused === undefined
-            ? "新增自定义通知 · " + rows.length + " 个来源"
+            ? (t.replaceRuleId ? "修改" : "新增") +
+              "自定义通知 · " +
+              rows.length +
+              " 个来源"
             : "设置 " + rows.length + " 个订阅",
         success: target
           ? "已为 " +
@@ -310,7 +375,15 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
                   t.minutes ?? s.minutes,
                 );
             }
-            if (target) manage.addAlert(t.ids, target.c.id, t.condition);
+            if (target && t.replaceRuleId)
+              manage.setAlert(
+                t.ids[0],
+                target.c.id,
+                t.condition!.trim(),
+                levels,
+              );
+            else if (target)
+              manage.addAlert(t.ids, target.c.id, t.condition, levels);
           }),
       };
     }
@@ -328,7 +401,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
         return {
           id,
           name: s.name,
-          stamp: manage.stamp(id),
+          stamp: sourceStamp(id),
           before: { enabled: old.enabled, cap: old.cap },
           enabled: t.enabled ?? old.enabled,
           cap: t.cap === undefined ? old.cap : t.cap,
@@ -346,8 +419,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
         lines: [
           ...rows.map(
             (s) =>
-              "#" +
-              s.id +
+              (newSourceLabel?.(s.id) ?? "#" + s.id) +
               " " +
               s.name +
               "　" +
@@ -357,7 +429,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
           ),
           "仅自动分析和自动重试计入各自上限。手动分析和条件通知不受影响。",
         ],
-        proof: rows,
+        proof: rows.map((s) => ({ ...s, id: newSourceLabel?.(s.id) ?? s.id })),
         run: () =>
           atomic(db, () => {
             for (const s of rows) rank.setAutoAnalysis(s.id, s.enabled, s.cap);
@@ -404,7 +476,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
         ],
         proof: [
           before,
-          sources.map((s) => manage.stamp(s.id)),
+          sources.map((s) => sourceStamp(s.id)),
           channels.map((d) => d.proof),
         ],
         success: removing
@@ -521,8 +593,58 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
       .update(JSON.stringify([p.title, p.lines, p.proof]))
       .digest("hex");
   }
+  function prepare(
+    session: string,
+    task: Task | Workflow,
+    progress?: (steps: Receipt[]) => void,
+  ) {
+    if (task.kind !== "plan" && withDependencies(task) !== task)
+      throw Error("前置设置已变化，请重新核对计划");
+    return task.kind === "plan"
+      ? preparePlan(
+          db,
+          store,
+          task,
+          (t, stamp, label) => plan(t, session, stamp, label),
+          signature,
+          progress,
+        )
+      : plan(task, session);
+  }
+  async function proposePlan(
+    session: string,
+    steps: Workflow["steps"],
+    verifyLink: (url: string) => void,
+    signal?: AbortSignal,
+  ) {
+    const workflow = await previewSteps(
+      store,
+      structuredClone(steps),
+      verifyLink,
+      fetchFeed,
+      signal,
+    );
+    return saveProposal(session, workflow, prepare(session, workflow));
+  }
+  function withDependencies(task: Task): Task | Workflow {
+    if (
+      task.kind === "sources" ||
+      (task.kind === "briefing" && task.action !== "remove")
+    ) {
+      const steps = completeSteps(store, [
+        task.kind === "sources"
+          ? task
+          : { ...task, action: task.action as "create" | "update" },
+      ]);
+      if (steps.length > 1) return { kind: "plan", steps, feeds: {} };
+    }
+    return task;
+  }
   function propose(session: string, task: Task) {
-    const p = plan(task, session);
+    const proposal = withDependencies(task);
+    return saveProposal(session, proposal, prepare(session, proposal));
+  }
+  function saveProposal(session: string, task: Task | Workflow, p: Prepared) {
     db.prepare(
       `INSERT INTO assistant_tasks(token,session,created,task,signature,title,lines) VALUES(?,?,?,?,?,?,?)`,
     ).run(
@@ -532,27 +654,47 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
       JSON.stringify(task),
       signature(p),
       p.title,
-      JSON.stringify(p.lines),
+      JSON.stringify(p.steps ?? p.lines),
     );
-    return { title: p.title, status: "待用户确认，尚未执行" };
+    return {
+      title: p.title,
+      steps: p.steps?.map((s) => ({
+        title: s.title,
+        after: s.after,
+        details: s.lines.slice(0, 3).join(" ").slice(0, 400),
+      })),
+      status: "待用户确认，尚未执行",
+    };
   }
   function history(session: string): TaskCard[] {
     db.prepare(
-      "UPDATE assistant_tasks SET status='已失效' WHERE session=? AND status='待确认' AND created<?",
+      "UPDATE assistant_tasks SET task='{}',status='已失效' WHERE session=? AND status='待确认' AND created<?",
     ).run(session, Date.now() - 1800000);
     return db
       .prepare(
         "SELECT token,created,title,lines,status,result FROM assistant_tasks WHERE session=? ORDER BY rowid DESC LIMIT 30",
       )
       .all(session)
-      .map((r) => ({
-        token: String(r.token),
-        created: Number(r.created),
-        title: String(r.title),
-        lines: JSON.parse(String(r.lines)),
-        status: String(r.status),
-        result: String(r.result),
-      }));
+      .map((r) => {
+        const lines = JSON.parse(String(r.lines));
+        const steps: Receipt[] | undefined =
+          typeof lines[0] === "object" ? lines : undefined;
+        if (steps && !["待确认", "执行中"].includes(String(r.status))) {
+          for (const s of steps) {
+            if (s.status === "待执行") s.status = "未执行";
+            if (s.status === "执行中") s.status = "已中断";
+          }
+        }
+        return {
+          token: String(r.token),
+          created: Number(r.created),
+          title: String(r.title),
+          steps,
+          lines: steps ? steps.map((s) => s.title) : lines,
+          status: String(r.status),
+          result: String(r.result),
+        };
+      });
   }
   async function decide(session: string, token: string, approve: boolean) {
     if (typeof approve !== "boolean") throw Error("确认状态无效");
@@ -563,7 +705,7 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
       .get(session, token);
     if (!row) throw Error("操作不存在或已处理");
     const update = db.prepare(
-      "UPDATE assistant_tasks SET status=?,result=? WHERE token=?",
+      "UPDATE assistant_tasks SET task='{}',status=?,result=? WHERE token=?",
     );
     if (!approve) {
       update.run("已取消", "", token);
@@ -571,12 +713,14 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
     }
     let p;
     try {
-      p = plan(JSON.parse(String(row.task)), session);
-      if (
-        Date.now() - Number(row.created) > 1800000 ||
-        signature(p) !== row.signature
-      )
-        throw Error();
+      if (Date.now() - Number(row.created) > 1800000) throw Error();
+      const progress = db.prepare(
+        "UPDATE assistant_tasks SET lines=? WHERE token=? AND status='执行中'",
+      );
+      p = prepare(session, JSON.parse(String(row.task)), (steps) =>
+        progress.run(JSON.stringify(steps), token),
+      );
+      if (signature(p) !== row.signature) throw Error();
     } catch {
       update.run("已失效", "数据已变化或操作过期，请重新发起", token);
       return;
@@ -604,5 +748,5 @@ export function assistantTasks(db: DatabaseSync, store: Services) {
       .all(source ?? 0, source ?? 0);
     return { analysis, alerts };
   }
-  return { propose, history, decide, diagnostics };
+  return { propose, proposePlan, history, decide, diagnostics };
 }

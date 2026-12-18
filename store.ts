@@ -275,5 +275,5 @@ export function openStore(
     mark,
     close: () => db.close(),
   };
-  return { ...store, tasks: assistantTasks(db, store) };
+  return { ...store, tasks: assistantTasks(db, store, fetchFeed) };
 }

@@ -390,12 +390,20 @@ app.post<{ Body: Input; Params: { action: string } }>(
         session,
         page: JSON.stringify(context),
         history: JSON.stringify({
-          tasks: tasks.slice(0, 5).map(({ title, status, result, lines }) => ({
-            title,
-            status,
-            result,
-            targets: lines.slice(0, 8).join("\n").slice(0, 650),
-          })),
+          tasks: tasks
+            .slice(0, 5)
+            .map(({ title, status, result, lines, steps }) => ({
+              title,
+              status,
+              result,
+              steps: steps?.map((s) => ({
+                title: s.title,
+                status: s.status,
+                result: s.result.slice(0, 180),
+                details: s.lines.join(" ").slice(0, 350),
+              })),
+              targets: lines.slice(0, 8).join("\n").slice(0, 650),
+            })),
           actions: history.actions
             .slice(0, 4)
             .map(({ label, id, status, name, receipt }) => ({

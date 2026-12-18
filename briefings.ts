@@ -106,7 +106,7 @@ export function briefings(db: DatabaseSync, now: () => number) {
           .prepare("INSERT INTO briefing_groups(config,cursor) VALUES(?,?)")
           .run(json, now()).lastInsertRowid,
       );
-    db.exec("BEGIN IMMEDIATE");
+    db.exec("SAVEPOINT save_briefing");
     try {
       const result = db
         .prepare(
@@ -114,9 +114,9 @@ export function briefings(db: DatabaseSync, now: () => number) {
         )
         .run(json, now(), id, json);
       if (result.changes) cancel(id);
-      db.exec("COMMIT");
+      db.exec("RELEASE save_briefing");
     } catch (e) {
-      db.exec("ROLLBACK");
+      db.exec("ROLLBACK TO save_briefing; RELEASE save_briefing");
       throw e;
     }
     return id;

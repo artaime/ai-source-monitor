@@ -67,6 +67,7 @@ test("内网地址及协议路由", () => {
 });
 test("Pi 通过本地模拟流调用真实工具并回传结果", async (t) => {
   let result = "";
+  let call = { name: "list_sources", arguments: "{}" };
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const c of req) body += c;
@@ -82,7 +83,7 @@ test("Pi 通过本地模拟流调用真实工具并回传结果", async (t) => {
               index: 0,
               id: "id1",
               type: "function",
-              function: { name: "list_sources", arguments: "{}" },
+              function: call,
             },
           ],
         };
@@ -126,4 +127,48 @@ test("Pi 通过本地模拟流调用真实工具并回传结果", async (t) => {
     JSON.stringify(agent.state.messages).slice(-750),
   );
   assert.match(JSON.stringify(agent.state.messages), /完成/);
+  const url = "https://example.org/release.xml?category=updates";
+  const store = openStore(":memory:", async () =>
+    parse(
+      "<rss><channel><title>快讯</title><item><title>首条</title><link>/a</link></item></channel></rss>",
+      url,
+    ),
+  );
+  t.after(() => store.close());
+  const question = "订阅 " + url + "，并开启自动分析，每天上限 8 次";
+  const session = "plan";
+  const planner = assistant(
+    [],
+    [],
+    {
+      ZLHUB_API_KEY: "mock",
+      ZLHUB_MODEL: "test",
+      ZLHUB_BASE_URL: "http://127.0.0.1:" + addr.port,
+    },
+    {
+      store,
+      manage: store.manage,
+      session,
+      question,
+      page: "消息源",
+      history: "",
+    },
+  );
+  call = {
+    name: "propose_plan",
+    arguments: JSON.stringify({
+      steps: [
+        { kind: "subscribe", url },
+        { kind: "budget", ids: ["$1"], enabled: true, cap: 8 },
+      ],
+    }),
+  };
+  await planner.prompt(question);
+  assert.match(result, /待用户确认/, result);
+  const cards = store.tasks.history(session);
+  assert.equal(cards.length, 1);
+  assert.equal(store.sources().length, 0);
+  await store.tasks.decide(session, cards[0].token, true);
+  assert.equal(store.sources()[0].url, url);
+  assert.equal(store.rank.settings().auto[store.sources()[0].id].cap, 8);
 });

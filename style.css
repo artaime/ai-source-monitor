@@ -863,12 +863,27 @@ select {
   height: 100dvh;
   display: flex;
   flex-direction: column;
-  width: min(380px, 100%);
+  max-width: max(320px, calc(100% - 600px));
   padding: 0 18px;
   background: #f7fafb;
   border-left: 1px solid #e0e8ec;
   overflow-wrap: anywhere;
   z-index: 5;
+}
+.agentResize {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.agentResize:is(:hover, :focus-visible, :active)::before {
+  content: "";
+  display: block;
+  margin-left: 4px;
+  width: 2px;
+  height: 100%;
+  background: #087970;
 }
 .agent button {
   width: auto;
@@ -876,7 +891,6 @@ select {
 }
 .chatBar,
 .composerTools,
-.chatHint,
 .chatWelcome button {
   display: flex;
   align-items: center;
@@ -898,14 +912,44 @@ select {
 .composerTools button {
   padding: 8px;
 }
-.chatInfo {
-  padding: 12px;
-  font-size: 14px;
-  background: white;
-  border-radius: 12px;
-  max-height: 30vh;
+
+.sessionList {
   overflow: auto;
+  min-height: 0;
+  padding: 8px 2px;
 }
+.sessionList > input {
+  width: 100%;
+  margin-bottom: 12px;
+}
+.sessionRow {
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  gap: 2px;
+  border-radius: 9px;
+  margin-bottom: 4px;
+}
+.sessionRow[data-active="true"] {
+  background: #dff1ee;
+}
+.sessionRow ~ p {
+  display: none;
+}
+.sessionRow input,
+.sessionRow .sessionTitle {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+.sessionRow button {
+  padding: 9px;
+  white-space: nowrap;
+}
+.sessionRow button:last-child:hover {
+  color: #b43239;
+}
+
 .chatThread {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -958,8 +1002,142 @@ select {
   width: fit-content;
   margin: 0 0 15px auto;
 }
+
+.chatAnswer strong {
+  font: inherit;
+  font-weight: 700;
+  margin: 0;
+  display: inline;
+}
+.chatAnswer :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 15px;
+  line-height: 1.55;
+  margin: 1em 0 0.4em;
+}
+.chatAnswer :is(p, ul, ol, pre, blockquote) {
+  margin: 0.55em 0;
+}
+.chatAnswer :is(ul, ol) {
+  padding-left: 1.45em;
+}
+.chatAnswer li + li {
+  margin-top: 0.35em;
+}
+.chatAnswer blockquote {
+  border-left: 3px solid #84bdb8;
+  padding-left: 10px;
+  color: #53687c;
+}
+.chatAnswer a {
+  display: inline;
+  color: #087970;
+  text-decoration: underline;
+}
+.chatAnswer code {
+  font-size: 13px;
+  background: #e5edf2;
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.chatAnswer pre,
+.chatTable {
+  overflow-x: auto;
+}
+.chatAnswer pre {
+  background: #20354a;
+  color: white;
+  border-radius: 8px;
+  padding: 12px;
+}
+.chatAnswer pre code {
+  padding: 0;
+  background: none;
+}
+.chatAnswer table {
+  border-collapse: collapse;
+  font-size: 13px;
+  background: white;
+}
+.chatAnswer :is(th, td) {
+  border: 1px solid #d8e3eb;
+  padding: 5px 8px;
+  min-width: 72px;
+}
+.chatAnswer th {
+  background: #e5f3f1;
+}
 .chatAnswer {
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 0 4px;
+}
+.chatAnswer p {
+  color: inherit;
+}
+.chatAction small {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.agent .taskCard {
+  overflow-wrap: anywhere;
+  width: 100%;
+  margin: 12px 0;
+  background: white;
+  border: 1px solid #c9dfe0;
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 14px;
+}
+.taskCard ul {
+  max-height: 28dvh;
+  overflow: auto;
+  margin: 10px 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #536b80;
+  white-space: pre-wrap;
+}
+.taskCard footer {
+  justify-content: flex-end;
+}
+.taskCard footer button {
+  padding: 6px 14px;
+}
+.taskReceipt {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  margin: 10px 0;
+  color: #536b80;
+}
+.taskReceipt summary {
+  color: #087970;
+  cursor: pointer;
+}
+.alertReceipt > b,
+.alertReceipt summary,
+.alertReceipt footer button {
+  color: #087970;
+}
+.alertReceipt summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+.alertReceipt p {
+  margin: 8px 0;
+  white-space: pre-wrap;
+}
+.alertReceipt footer {
+  justify-content: flex-start;
+  gap: 4px;
+}
+.alertReceipt footer button {
+  padding: 6px 8px;
+  background: #e5f4f1;
+}
+.taskOutcome {
+  display: block;
+  color: #18314a;
 }
 .chatAudit,
 .agent .chatAction {
@@ -968,24 +1146,6 @@ select {
 }
 .chatBottom {
   padding: 10px 0 18px;
-}
-.agent .chatHint {
-  width: 100%;
-  justify-content: space-between;
-  color: #526e80;
-  text-align: left;
-  padding: 7px 4px;
-  font-size: 13px;
-}
-.chatHint span {
-  white-space: normal;
-}
-.chatHint kbd {
-  border: 1px solid #cddce0;
-  border-radius: 5px;
-  background: white;
-  padding: 0 5px;
-  font-size: 11px;
 }
 .composer {
   background: white;
@@ -1108,7 +1268,11 @@ form .primary {
   color: #b53115;
 }
 @media (max-width: 900px) {
+  .agentResize {
+    display: none;
+  }
   .agent {
+    max-width: min(100%, 420px);
     position: fixed;
     inset: 0 0 0 auto;
     overflow: auto;

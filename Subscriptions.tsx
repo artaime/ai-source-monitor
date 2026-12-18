@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useImperativeHandle, useState, type Ref } from "react";
+import type { ViewRequest } from "./workspaceTools.ts";
 import {
   Plus,
   SlidersHorizontal,
@@ -33,12 +34,14 @@ function preferences() {
   }
 }
 export function Subscriptions({
+  ref,
   sources,
   selected,
   open,
   add,
   move,
 }: {
+  ref?: Ref<{ view: object; show: (v: ViewRequest) => void }>;
   sources: Source[];
   selected: number;
   open: (id: number) => void;
@@ -93,6 +96,46 @@ export function Subscriptions({
   const shownGroups = [...new Set(visible.map((s) => s.category))];
   const allClosed = shownGroups.every((g) => closedGroups.includes(g));
   const toggleLabel = allClosed ? "全部展开" : "全部折叠";
+  useImperativeHandle(ref, () => ({
+    view: {
+      query,
+      status,
+      sort,
+      grouped,
+      collapsed: closedGroups,
+      order: groups
+        .flatMap((g) =>
+          visible
+            .filter(
+              (s) =>
+                !grouped || (!closedGroups.includes(g) && s.category === g),
+            )
+            .map((s) => s.id),
+        )
+        .slice(0, 100),
+    },
+    show(v) {
+      expand(true);
+      const nextQuery = v.query ?? query,
+        nextStatus = v.status ?? status;
+      search(nextQuery);
+      filter(nextStatus);
+      if (v.sort || v.status !== undefined) show(true);
+      const patch: Partial<typeof prefs> = {
+        grouped: v.grouped ?? (v.collapsed !== undefined || grouped),
+        sort: v.sort ?? sort,
+      };
+      if (v.collapsed !== undefined) {
+        const next = v.collapsed
+          ? [...new Set(sources.map((s) => s.category))]
+          : [];
+        if (nextQuery.trim() || nextStatus) setFilteredClosed(next);
+        else patch.collapsed = next;
+      } else if (nextQuery !== query || nextStatus !== status)
+        setFilteredClosed([]);
+      save(patch);
+    },
+  }));
   function collapse(next: string[]) {
     if (filtering) setFilteredClosed(next);
     else save({ collapsed: next });

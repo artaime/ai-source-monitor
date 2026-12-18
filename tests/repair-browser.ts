@@ -59,6 +59,9 @@ try {
         );
       await click("发送");
       await page
+        .getByRole("button", { name: "确认执行" })
+        .click({ timeout: 95000 });
+      await page
         .getByRole("button", { name: /修复采集规则.*待确认/ })
         .click({ timeout: 95000 });
       await page.getByText("最近成功的样例").waitFor();

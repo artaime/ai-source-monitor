@@ -1,5 +1,16 @@
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { chatTime } from "./chatTime.ts";
+import type { ViewRequest } from "./workspaceTools.ts";
+import type { TaskCard } from "./assistantTasks.ts";
+import { memo } from "react";
 import { GradePicker } from "./GradePicker.tsx";
-import type { Ticket, Operation, SourceEdit } from "./management.ts";
+import type {
+  Ticket,
+  Operation,
+  SourceEdit,
+  AlertReceipt,
+} from "./management.ts";
 import { SourceEditor, EditSummary } from "./SourceEditor.tsx";
 import { Notifications } from "./NotificationsPanel.tsx";
 import { Subscriptions } from "./Subscriptions.tsx";
@@ -24,7 +35,8 @@ import {
   Square,
   CheckCheck,
   History,
-  Settings2,
+  Pencil,
+  Trash2,
   SquarePen,
   CornerDownLeft,
 } from "lucide-react";
@@ -62,6 +74,9 @@ const defaults = {
   used: 0,
   prefs: {} as Record<string, Preference>,
 };
+function alertAction(rule: NonNullable<Ticket["alert"]>) {
+  return !rule.condition ? "关闭" : rule.previous ? "修改" : "开启";
+}
 const disclosure =
   "将标题、公开正文或摘要、历史片段和关注偏好发给 ZLHub，消耗模型额度。";
 function App() {
@@ -178,6 +193,15 @@ function App() {
     [expanded, expand] = useState(0);
   const [limit, setLimit] = useState(500);
   const [located, locate] = useState(0);
+  const sidebar = useRef<{ view: object; show: (v: ViewRequest) => void }>(
+    null,
+  );
+  const notice = useRef<{
+    tab: string;
+    filter: number;
+    editing: number | null;
+  }>(null);
+  const [noticeRequest, setNoticeRequest] = useState<ViewRequest>();
   const scope = new URLSearchParams({
     article: String(located),
     source: String(filter),
@@ -213,6 +237,7 @@ function App() {
   }, [scope, limit]);
   function navigate(p: string, id = 0) {
     dialog(0);
+    setNoticeRequest(undefined);
     setLimit(500);
     go(p);
     setArchived(false);
@@ -238,6 +263,63 @@ function App() {
     setCategory(group);
     show(undefined);
     warn("");
+  }
+  function showView(v: ViewRequest) {
+    if (v.page === "我的订阅") return sidebar.current?.show(v);
+    if (v.article) {
+      navigate("情报中心");
+      locate(v.article);
+      expand(v.article);
+      return;
+    }
+    if (v.page === "添加来源") {
+      edit(v.url ?? "");
+      if (v.url) {
+        setMode(v.mode ?? "auto");
+        setSelector(v.selector ?? "");
+        setCategory(v.category ?? "");
+        period(v.minutes ?? 30);
+        setInitialLimit(v.initialLimit ?? 5);
+        focusOn(v.focus ?? "");
+        setMust(v.must ?? "");
+        void run("preview", { url: v.url, mode: v.mode, selector: v.selector });
+      }
+      return;
+    }
+    if (
+      [
+        "通知设置",
+        "每日简报",
+        "投递记录",
+        "新增通知",
+        "编辑通知",
+        "编辑通知条件",
+        "新增通知条件",
+        "新建简报分组",
+        "编辑简报分组",
+      ].includes(v.page)
+    ) {
+      navigate("简报与通知");
+      setNoticeRequest(v);
+      return;
+    }
+    if (v.page === "自动分析与用量") {
+      navigate("消息源");
+      dialog(v.source ?? 0);
+      return;
+    }
+    if (!["情报中心", "收藏夹", "消息源"].includes(v.page)) return;
+    navigate(v.page, v.page === "消息源" ? 0 : v.source);
+    search(v.query ?? "");
+    setGroup(v.source ? "" : (v.group ?? ""));
+    if (v.page === "消息源") {
+      setArchived(!!v.archived);
+      if (v.grouped !== undefined) setGroupedSources(v.grouped);
+    } else {
+      choose(v.level ?? "");
+      setReaction(v.reaction ?? "");
+      setView(v.tab ?? "全部");
+    }
   }
   const [analysis, setAnalysis] = useState<Record<number, string>>({});
   async function analyze(id: number) {
@@ -344,6 +426,7 @@ function App() {
           </button>
         ))}
         <Subscriptions
+          ref={sidebar}
           sources={sources}
           selected={filter}
           add={() => edit("")}
@@ -376,7 +459,9 @@ function App() {
         </header>
         {page === "简报与通知" ? (
           <Notifications
+            ref={notice}
             onChange={() => refresh((v) => v + 1)}
+            request={noticeRequest}
             post={post}
             sources={sources}
             revision={revision}
@@ -876,7 +961,48 @@ function App() {
       </main>
       {panel && (
         <Assist
-          context={{ page, source: filter, article: expanded, category: group }}
+          sources={sources}
+          context={() => ({
+            page,
+            source: filter,
+            article: rows.some((a) => a.id === expanded) ? expanded : 0,
+            category: group,
+            view: {
+              query,
+              tab: view,
+              level,
+              reaction,
+              archived,
+              groupedSources,
+              ...(page === "简报与通知"
+                ? { notifications: notice.current }
+                : page === "消息源"
+                  ? {
+                      sourceIds: sourceGroups
+                        .flatMap((g) =>
+                          listed
+                            .filter((s) => !groupedSources || s.category === g)
+                            .map((s) => s.id),
+                        )
+                        .slice(0, 100),
+                      loaded: listed.length,
+                    }
+                  : {
+                      articleIds: rows.slice(0, 100).map((a) => a.id),
+                      titles: rows
+                        .slice(0, 10)
+                        .map((a) => a.title.slice(0, 120)),
+                      loaded: rows.length,
+                      more,
+                    }),
+              sidebar: sidebar.current?.view,
+            },
+          })}
+          onView={showView}
+          onChange={() => {
+            void load();
+            refresh((v) => v + 1);
+          }}
           revision={revision}
           onTicket={(t) => {
             setPhrase("");
@@ -1284,21 +1410,94 @@ function AnalysisBudget({
     </div>
   );
 }
+
+const Answer = memo(function Answer({ text }: { text: string }) {
+  const formatted = text
+    .split(/(`{3}[\s\S]*?`{3}|`[^`\n]*`)/g)
+    .map((part, i) =>
+      i % 2
+        ? part
+        : part
+            .replace(/([。！？])[^\S\n]*(#{1,6} )/g, "$1\n\n$2")
+            .replace(
+              /((?:发布|检查|采集)时间(?:戳)?[为：: ]*)(\d{13})(?!\d)/g,
+              (_, label, ms) =>
+                label.replace("时间戳", "时间") + chatTime(Number(ms)),
+            ),
+    )
+    .join("");
+  return (
+    <div className="chatAnswer">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        components={{
+          a: ({ href, children }) =>
+            href && /^https?:\/\//i.test(href) ? (
+              <a href={href} target="_blank" rel="noopener noreferrer">
+                {children}
+              </a>
+            ) : (
+              <>{children}</>
+            ),
+          img: ({ alt }) => <>{alt}</>,
+          table: ({ children }) => (
+            <div className="chatTable">
+              <table>{children}</table>
+            </div>
+          ),
+        }}
+      >
+        {formatted}
+      </Markdown>
+    </div>
+  );
+});
+type ChatAction = {
+  ticket?: Ticket;
+  label: string;
+  op: Operation;
+  id: number;
+  name?: string;
+  status: string;
+  created: number;
+  decided?: number;
+  minutes: number;
+  receipt?: AlertReceipt;
+};
+
 function Assist({
+  sources,
   context,
+  onView,
+  onChange,
   revision,
   onTicket,
   configured,
   close,
   edit,
 }: {
-  context: object;
+  sources: Source[];
+  context: () => object;
+  onView: (view: ViewRequest) => void;
+  onChange: () => void;
   revision: number;
   onTicket: (t: Ticket) => void;
   configured: boolean;
   close: () => void;
   edit: (s: string) => void;
 }) {
+  const [width, setWidth] = useState(
+    () => Number(localStorage.getItem("radar-assistant-width")) || 380,
+  );
+  function resize(value: number) {
+    const next = Math.max(
+      320,
+      Math.min(Math.round(value), window.innerWidth - 600),
+    );
+    setWidth(next);
+    localStorage.setItem("radar-assistant-width", String(next));
+  }
   const [session, switchTo] = useState<string>(
     () => localStorage.getItem("radar-session") || crypto.randomUUID(),
   );
@@ -1306,14 +1505,23 @@ function Assist({
     { session: string; title: string }[]
   >([]);
   const [history, setHistory] = useState<{
-    turns: { question: string; answer: string; status: string }[];
-    actions: { ticket?: Ticket; label: string; id: number; status: string }[];
+    turns: {
+      question: string;
+      answer: string;
+      status: string;
+      created: number;
+    }[];
+    actions: ChatAction[];
+    tasks?: TaskCard[];
   }>({ turns: [], actions: [] });
   const [reload, bump] = useState(0);
   const [submitted, submit] = useState(""),
     [tools, tool] = useState(""),
     [showHistory, toggleHistory] = useState(false),
-    [info, toggleInfo] = useState(false);
+    [search, setSearch] = useState(""),
+    [editing, setEditing] = useState(""),
+    [name, setName] = useState(""),
+    [saving, setSaving] = useState(false);
   const thread = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -1327,7 +1535,12 @@ function Assist({
         if (current) {
           setSessions(list);
           setHistory(data);
-          if (data.turns.length && data.turns.at(-1).answer === answer) {
+          if (
+            !job &&
+            data.turns.length &&
+            (data.turns.at(-1).answer === answer ||
+              data.turns.at(-1).question.trim() === submitted)
+          ) {
             submit("");
             append("");
           }
@@ -1341,46 +1554,73 @@ function Assist({
     };
   }, [session, revision, reload]);
   function change(id: string) {
+    toggleHistory(false);
+    if (id === session) return;
     submit("");
     tool("");
     setStatus("");
-    toggleHistory(false);
-    toggleInfo(false);
+
     setHistory({ turns: [], actions: [] });
     switchTo(id);
     append("");
     suggest("");
-    type("");
+    type(undefined);
   }
-  const [q, type] = useState(""),
+  const [draft, type] = useState<string>(),
     [answer, append] = useState(""),
     [job, setJob] = useState<AbortController>(),
     [proposal, suggest] = useState("");
   const [status, setStatus] = useState("");
-  async function inspect() {
-    setStatus("查询中…");
+  const [deciding, setDeciding] = useState("");
+  async function decideTask(token: string, value: boolean, alert = false) {
+    setDeciding(token);
+    setStatus("");
     try {
-      const r = await post("models", {});
-      setStatus(
-        r.id +
-          " · " +
-          (r.found
-            ? r.tools === null
-              ? "工具能力未标明"
-              : r.tools
-                ? "支持工具调用"
-                : "不支持工具调用"
-            : "目录中未找到") +
-          " · 共 " +
-          r.total +
-          " 个模型",
+      if (alert) {
+        const { actions } = await post("decide", { token, session, value });
+        setHistory((h) => ({ ...h, actions }));
+      } else {
+        const { tasks } = await post("decideTask", { token, session, value });
+        setHistory((before) => ({ ...before, tasks }));
+      }
+      onChange();
+    } catch (e) {
+      setStatus((e as Error).message);
+      bump((n) => n + 1);
+    } finally {
+      setDeciding("");
+    }
+  }
+  async function manage(id: string, remove = false) {
+    if (
+      remove &&
+      !window.confirm(
+        "删除会话「" +
+          sessions.find((s) => s.session === id)?.title +
+          "」？聊天记录将永久删除，待确认操作会失效。",
+      )
+    )
+      return;
+    setSaving(true);
+    setStatus("");
+    try {
+      setSessions(
+        await post(remove ? "deleteSession" : "renameSession", {
+          session: id,
+          text: name,
+        }),
       );
+      setEditing("");
+      setSearch("");
+      if (remove && session === id) change(crypto.randomUUID());
     } catch (e) {
       setStatus(String(e));
+    } finally {
+      setSaving(false);
     }
   }
   async function ask() {
-    if (!q.trim() || job) return;
+    if (!q.trim() || job || deciding) return;
     submit(q.trim());
     tool("");
     const ctrl = new AbortController();
@@ -1388,11 +1628,11 @@ function Assist({
     append("");
     suggest("");
     try {
-      type("");
+      type(undefined);
       const r = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: q, session, ...context }),
+        body: JSON.stringify({ text: q, session, ...context() }),
         signal: ctrl.signal,
       });
       if (!r.ok) {
@@ -1409,6 +1649,13 @@ function Assist({
         buffer = parts.pop()!;
         for (const part of parts) {
           const data = JSON.parse(part.slice(6));
+          if (data.cards) setHistory((h) => ({ ...h, ...data.cards }));
+          if (data.view?.page === "助手宽度") resize(data.view.width);
+          else if (data.view?.page === "历史会话") {
+            setEditing("");
+            setSearch(data.view.query ?? "");
+            toggleHistory(true);
+          } else if (data.view) onView(data.view);
           if (data.url) suggest(data.url);
           if (data.tool) tool(data.tool);
           if (data.delta) append((v) => v + data.delta);
@@ -1425,19 +1672,31 @@ function Assist({
   const empty = !last && !submitted;
   const recent = (last?.question ?? "") + " " + (last?.answer ?? "");
   const pending = history.actions.find((a) => a.ticket)?.ticket;
-  const hint = pending
-    ? "这项修改会影响哪些消息和历史记录？"
-    : /失败|异常|超时|错误/.test(recent)
-      ? "根据最近的检查记录，哪些问题需要我处理？"
-      : /订阅|消息源|采集/.test(recent)
-        ? "帮我找出最近检查失败或长时间没有更新的订阅。"
-        : /发布|更新|重要|总结|情报/.test(recent)
-          ? "从刚才的消息里选出最值得关注的一条，说明理由并附原文链接。"
-          : last
-            ? "把刚才的结论整理成三条行动建议。"
-            : "帮我总结最近值得关注的科技动态。";
-  const suggestion =
-    !job && (!q.trim() || (hint.startsWith(q) && hint !== q)) ? hint : "";
+  const latest = history.actions[0];
+  const recentAlert =
+    latest?.receipt?.active && (latest.decided ?? 0) >= (last?.created ?? 0);
+  const hint = history.tasks?.some((t) => t.status === "待确认")
+    ? "确认后会影响哪些内容？"
+    : pending?.alert
+      ? "这个提醒会在什么时候发送？"
+      : pending
+        ? "这项修改会影响哪些消息和历史记录？"
+        : recentAlert
+          ? "帮我查看这个通知的条件判断和投递记录。"
+          : /失败|异常|超时|错误/.test(recent)
+            ? "根据最近的检查记录，哪些问题需要我处理？"
+            : /订阅|消息源|采集/.test(recent)
+              ? "帮我找出最近检查失败或长时间没有更新的订阅。"
+              : /发布|更新|重要|总结|情报/.test(recent)
+                ? "从刚才的消息里选出最值得关注的一条，说明理由并附原文链接。"
+                : last
+                  ? "把刚才的结论整理成三条行动建议。"
+                  : "帮我总结最近值得关注的科技动态。";
+  const q = draft ?? (job || submitted ? "" : hint);
+  useEffect(() => {
+    if (draft === undefined && q && composer.current === document.activeElement)
+      composer.current?.select();
+  }, [q, draft]);
   const accept = (text: string) => {
     type(text);
     composer.current?.focus();
@@ -1445,16 +1704,128 @@ function Assist({
   useEffect(() => {
     const el = thread.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [history, answer, submitted]);
+  }, [history, answer, submitted, showHistory]);
+  function openResult(view: ViewRequest) {
+    onView(view);
+    if (window.innerWidth <= 900) close();
+  }
+  function receiptFor(a: ChatAction, index: number) {
+    const source = sources.find((s) => s.id === a.id);
+    const alert = a.receipt;
+    if (!alert) {
+      const next =
+        a.status === "已拒绝"
+          ? "没有更改原设置。"
+          : a.status === "已失效"
+            ? "本次未执行，请核对最新设置后重新申请。"
+            : {
+                alert: "可在「简报与通知 → 通知设置」核对当前规则。",
+                pause: "已停止采集，历史消息保留。可在消息源中恢复。",
+                resume: "已恢复采集，后续更新可在情报中心查看。",
+                interval: "检查周期已改为每 " + a.minutes + " 分钟。",
+                edit: "新设置已保存，可在消息源中查看。",
+                repair: "已应用修复并补查，可在情报中心查看采集结果。",
+                remove: "已停止采集，历史消息保留，可在「已移除」中恢复。",
+                restore: "已恢复订阅，可在消息源中查看。",
+                purge: "已删除该来源及独有消息，其他来源收录的消息仍保留。",
+              }[a.op];
+      return (
+        <small className="chatAudit" key={index}>
+          {a.label} · {a.name ?? "#" + a.id} · {a.status}　{next}
+        </small>
+      );
+    }
+    return (
+      <section className="taskCard alertReceipt" key={index}>
+        <b>{alert.title}</b>
+        <p>
+          {a.name} → {alert.channel}
+        </p>
+        {alert.condition && (
+          <details open={alert.active && alert.condition.length <= 180}>
+            <summary>查看通知条件</summary>
+            <p>{alert.condition}</p>
+          </details>
+        )}
+        {!alert.condition ? (
+          <p>
+            已取消该条件下待处理和待发送的任务。后续即时提醒按群的分级设置执行。
+          </p>
+        ) : !alert.active || !source ? (
+          <p>这条规则后来已变更或移除，请查看当前通知设置。</p>
+        ) : source.paused ? (
+          <p>
+            消息源已暂停。请先在「消息源」中恢复采集，之后才会判断新增和修订内容。
+          </p>
+        ) : (
+          <>
+            <p>
+              保持服务运行即可。每{" "}
+              {source.minutes % 60
+                ? source.minutes + " 分钟"
+                : source.minutes / 60 + " 小时"}
+              检查一次。
+              {source.failures > 0 && "最近一次检查失败，系统会自动重试。"}
+              {source.next > Date.now() && (
+                <>下次预计在 {chatTime(source.next)} 检查。</>
+              )}
+            </p>
+            <p>
+              保存时不会发消息。发现符合条件的新增或修订内容后，才会向该群推送。
+            </p>
+          </>
+        )}
+        <footer>
+          <button onClick={() => openResult({ page: "通知设置" })}>
+            查看通知设置
+          </button>
+          {alert.active && (
+            <button
+              onClick={() =>
+                openResult({ page: "投递记录", channelId: alert.channelId })
+              }
+            >
+              查看投递记录
+            </button>
+          )}
+        </footer>
+      </section>
+    );
+  }
   return (
-    <aside className="agent">
+    <aside className="agent" style={{ width }}>
+      <div
+        className="agentResize"
+        role="separator"
+        tabIndex={0}
+        aria-label="调整助手宽度"
+        aria-orientation="vertical"
+        aria-valuenow={width}
+        aria-valuemin={320}
+        aria-valuemax={Math.max(320, window.innerWidth - 600)}
+        title="拖动调整助手宽度"
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId))
+            resize(document.documentElement.clientWidth - e.clientX);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            resize(width + (e.key === "ArrowLeft" ? 20 : -20));
+          }
+        }}
+      />
       <div className="chatBar">
         <Sparkles />
         <b>雷达助手</b>
         <button
           title="新建会话"
           aria-label="新建会话"
-          disabled={!!job}
+          disabled={!!job || saving || !!deciding}
           onClick={() => change(crypto.randomUUID())}
         >
           <SquarePen />
@@ -1463,18 +1834,16 @@ function Assist({
           title="历史会话"
           aria-label="切换会话"
           aria-expanded={showHistory}
-          onClick={() => toggleHistory(!showHistory)}
+          disabled={!!job || saving || !!deciding}
+          onClick={() => {
+            setSearch("");
+            setEditing("");
+            toggleHistory(!showHistory);
+          }}
         >
           <History />
         </button>
-        <button
-          title="模型设置"
-          aria-label="模型信息"
-          aria-expanded={info}
-          onClick={() => toggleInfo(!info)}
-        >
-          <Settings2 />
-        </button>
+
         <button
           aria-label="关闭"
           onClick={() => {
@@ -1485,166 +1854,327 @@ function Assist({
           <X />
         </button>
       </div>
-      {showHistory && (
-        <select
-          disabled={!!job}
-          aria-label="历史会话"
-          value={session}
-          onChange={(e) => change(e.target.value)}
-        >
-          {!sessions.some((s) => s.session === session) && (
-            <option value={session}>新会话</option>
-          )}
-          {sessions.map((s) => (
-            <option key={s.session} value={s.session}>
-              {s.title}
-            </option>
-          ))}
-        </select>
-      )}
-      {info && (
-        <div className="chatInfo">
-          <b>Pi · ZLHub</b>
-          <p>
-            提问会发送问题和相关上下文。修复时会发送公开页面片段与历史样例，并消耗模型额度。
-          </p>
-          {configured && (
-            <button disabled={status === "查询中…"} onClick={inspect}>
-              检查模型能力
-            </button>
-          )}
-        </div>
-      )}
       {status && <small role="status">{status}</small>}
-      <div className="chatThread" ref={thread}>
-        {empty && (
-          <div className="chatWelcome">
-            <Radar />
-            <h3>从订阅到洞察，少翻几页。</h3>
-            {configured &&
-              [
-                "今天有哪些重要更新？",
-                "哪些消息源最近采集失败了？",
-                "帮我整理现有订阅分组",
-              ].map((text) => (
-                <button key={text} onClick={() => accept(text)}>
-                  {text}
-                  <CornerDownLeft />
-                </button>
-              ))}
-          </div>
-        )}
-        {history.turns.map((t, i) => (
-          <div key={i} className="chatTurn">
-            <div className="chatQuestion">{t.question}</div>
-            <div className="chatAnswer">{t.answer}</div>
-            {t.status !== "完成" && <small>{t.status}</small>}
-          </div>
-        ))}
-        {submitted && (
-          <div className="chatTurn">
-            <div className="chatQuestion">{submitted}</div>
-            {job && (
-              <small>{tools ? "正在使用工具 · " + tools : "正在思考…"}</small>
-            )}
-            <div className="chatAnswer">{answer}</div>
-          </div>
-        )}
-        {history.actions.map((a, i) =>
-          a.ticket ? (
-            <button
-              className="chatAction"
-              key={a.ticket.token}
-              onClick={() => onTicket(a.ticket!)}
-            >
-              {a.label} · {a.ticket.name} · 待确认
-            </button>
-          ) : (
-            <small className="chatAudit" key={i}>
-              {a.label} #{a.id} · {a.status}
-            </small>
-          ),
-        )}
-        {proposal && (
-          <button className="chatAction" onClick={() => edit(proposal)}>
-            预览订阅
-          </button>
-        )}
-      </div>
-      {configured ? (
-        <div className="chatBottom">
-          {suggestion && (
-            <button className="chatHint" onClick={() => accept(suggestion)}>
-              <span>{suggestion}</span>
-              <kbd>Tab</kbd>
-            </button>
-          )}
-          <div className="composer">
-            <textarea
-              ref={composer}
-              rows={2}
-              aria-label="给雷达助手发消息"
-              value={q}
-              placeholder={
-                job ? "补充指令…" : "问消息、查订阅，或描述你想做的事…"
-              }
-              onChange={(e) => type(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.nativeEvent.isComposing ||
-                  e.shiftKey ||
-                  e.ctrlKey ||
-                  e.metaKey ||
-                  e.altKey
-                )
-                  return;
-                if (e.key === "Tab" && suggestion) {
-                  e.preventDefault();
-                  accept(suggestion);
-                }
-                if (e.key === "Enter" && !job) {
-                  e.preventDefault();
-                  void ask();
-                }
-              }}
-            />
-            <div className="composerTools">
-              <small>Shift + Enter 换行</small>
-              {job ? (
-                <>
-                  <button
-                    disabled={!q.trim()}
-                    onClick={async () => {
-                      try {
-                        await post("steer", { session, text: q });
-                        type("");
-                      } catch (e) {
-                        setStatus(String(e));
-                      }
-                    }}
-                  >
-                    追加指令
-                  </button>
-                  <button aria-label="停止" onClick={() => job.abort()}>
-                    <Square />
-                  </button>
-                </>
-              ) : (
-                <button
-                  aria-label="发送"
-                  title="发送"
-                  className="primary"
-                  disabled={!q.trim()}
-                  onClick={ask}
-                >
-                  <ArrowUp />
-                </button>
-              )}
-            </div>
-          </div>
+      {showHistory ? (
+        <div className="sessionList" role="region" aria-label="历史会话">
+          <h3>历史会话</h3>
+          <input
+            type="search"
+            placeholder="搜索会话"
+            aria-label="搜索会话"
+            value={search}
+            disabled={saving}
+            onChange={(e) => {
+              setEditing("");
+              setSearch(e.target.value);
+            }}
+          />
+          {sessions
+            .filter((s) =>
+              s.title.toLowerCase().includes(search.trim().toLowerCase()),
+            )
+            .map((s) => (
+              <div
+                className="sessionRow"
+                key={s.session}
+                data-active={session === s.session}
+              >
+                {editing === s.session ? (
+                  <>
+                    <input
+                      autoFocus
+                      aria-label="会话名称"
+                      maxLength={60}
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || saving) return;
+                        if (e.key === "Escape") setEditing("");
+                        if (e.key === "Enter" && name.trim())
+                          void manage(s.session);
+                      }}
+                    />
+                    <button
+                      disabled={saving || !name.trim()}
+                      onClick={() => manage(s.session)}
+                    >
+                      保存
+                    </button>
+                    <button disabled={saving} onClick={() => setEditing("")}>
+                      取消
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      className="sessionTitle"
+                      disabled={saving}
+                      title={s.title}
+                      onClick={() => change(s.session)}
+                    >
+                      <span>{s.title}</span>
+                    </button>
+                    <button
+                      disabled={saving}
+                      title="重命名"
+                      aria-label="重命名会话"
+                      onClick={() => {
+                        setName(s.title);
+                        setEditing(s.session);
+                      }}
+                    >
+                      <Pencil />
+                    </button>
+                    <button
+                      disabled={saving}
+                      title="删除会话"
+                      aria-label="删除会话"
+                      onClick={() => manage(s.session, true)}
+                    >
+                      <Trash2 />
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          <p>{sessions.length ? "没有匹配的会话" : "暂无历史会话"}</p>
         </div>
       ) : (
-        <p>尚未配置 ZLHub。请在 .env 中设置模型和密钥后重启服务。</p>
+        <>
+          <div className="chatThread" ref={thread}>
+            {empty && (
+              <div className="chatWelcome">
+                <Radar />
+                <h3>从订阅到洞察，少翻几页。</h3>
+                {configured &&
+                  [
+                    "打开收藏夹，筛选未读消息",
+                    "今天有哪些重要更新？",
+                    "哪些消息源最近采集失败了？",
+                    "帮我整理现有订阅分组",
+                    "帮我给订阅设置自定义通知",
+                  ].map((text) => (
+                    <button key={text} onClick={() => accept(text)}>
+                      {text}
+                      <CornerDownLeft />
+                    </button>
+                  ))}
+              </div>
+            )}
+            {history.turns.map((t, i) => (
+              <div key={i} className="chatTurn">
+                <div className="chatQuestion">{t.question}</div>
+                <Answer text={t.answer} />
+                {t.status !== "完成" && <small>{t.status}</small>}
+                {history.actions
+                  .filter(
+                    (a) =>
+                      !a.ticket &&
+                      (a.decided ?? a.created) >= t.created &&
+                      (a.decided ?? a.created) <
+                        (history.turns[i + 1]?.created ?? Infinity),
+                  )
+                  .reverse()
+                  .map(receiptFor)}
+                {history.tasks
+                  ?.filter(
+                    (task) =>
+                      task.status !== "待确认" &&
+                      task.created >= t.created &&
+                      task.created <
+                        (history.turns[i + 1]?.created ?? Infinity),
+                  )
+                  .reverse()
+                  .map((task) => (
+                    <details
+                      className="taskReceipt"
+                      key={task.token}
+                      open={["部分完成", "失败", "已中断", "已失效"].includes(
+                        task.status,
+                      )}
+                    >
+                      <summary>
+                        {task.title} · {task.status}
+                        {task.result && (
+                          <span className="taskOutcome">{task.result}</span>
+                        )}
+                      </summary>
+                      {task.lines.map((line, i) => (
+                        <div key={i}>{line}</div>
+                      ))}
+                    </details>
+                  ))}
+              </div>
+            ))}
+            {submitted && (
+              <div className="chatTurn">
+                <div className="chatQuestion">{submitted}</div>
+                {job && <small>{tools ? tools + "…" : "正在思考…"}</small>}
+                <Answer text={answer} />
+              </div>
+            )}
+            {history.actions
+              .slice()
+              .reverse()
+              .map(({ ticket, label }) => {
+                if (!ticket) return null;
+                const alert = ticket.alert;
+                if (!alert)
+                  return (
+                    <button
+                      className="chatAction"
+                      key={ticket.token}
+                      onClick={() => onTicket(ticket)}
+                    >
+                      {label} · {ticket.name} · 待确认
+                    </button>
+                  );
+                return (
+                  <section className="taskCard" key={ticket.token}>
+                    <b>{alertAction(alert)}自定义通知 · 待确认</b>
+                    <p>
+                      {ticket.name} → {alert.name}
+                    </p>
+                    <ul>
+                      {alert.previous && <li>原条件　{alert.previous}</li>}
+                      {alert.condition && <li>通知条件　{alert.condition}</li>}
+                    </ul>
+                    <small>
+                      {alert.condition ? (
+                        <>
+                          {alert.paused && "订阅已暂停，恢复后才会判断。"}每{" "}
+                          {ticket.before} 分钟检查一次。ZLHub
+                          独立判断新增和修订，该群只按此条件即时提醒。
+                          {alert.previous &&
+                            "旧条件待处理和待发送的任务将取消。"}
+                        </>
+                      ) : (
+                        "取消此条件的待处理和待发送任务，恢复按群的即时提醒级别推送。"
+                      )}
+                    </small>
+                    <footer>
+                      <button
+                        disabled={!!job || !!deciding}
+                        onClick={() => decideTask(ticket.token, false, true)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        className="primary"
+                        disabled={!!job || !!deciding}
+                        onClick={() => decideTask(ticket.token, true, true)}
+                      >
+                        {deciding === ticket.token
+                          ? "处理中…"
+                          : "确认" + alertAction(alert)}
+                      </button>
+                    </footer>
+                  </section>
+                );
+              })}
+            {history.tasks
+              ?.filter((t) => t.status === "待确认")
+              .reverse()
+              .map((t) => (
+                <section className="taskCard" key={t.token}>
+                  <b>{t.title}</b>
+                  <ul>
+                    {t.lines.map((line, i) => (
+                      <li key={i}>{line}</li>
+                    ))}
+                  </ul>
+                  <footer>
+                    <button
+                      disabled={!!job || !!deciding}
+                      onClick={() => void decideTask(t.token, false)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      className="primary"
+                      disabled={!!job || !!deciding}
+                      onClick={() => void decideTask(t.token, true)}
+                    >
+                      {deciding === t.token ? "处理中…" : "确认执行"}
+                    </button>
+                  </footer>
+                </section>
+              ))}
+            {proposal && (
+              <button className="chatAction" onClick={() => edit(proposal)}>
+                预览订阅
+              </button>
+            )}
+          </div>
+          {configured ? (
+            <div className="chatBottom">
+              <div className="composer">
+                <textarea
+                  ref={composer}
+                  rows={2}
+                  aria-label="给雷达助手发消息"
+                  value={q}
+                  onFocus={(e) => {
+                    if (draft === undefined) e.target.select();
+                  }}
+                  placeholder={
+                    job ? "补充指令…" : "问消息、查订阅，或描述你想做的事…"
+                  }
+                  onChange={(e) => type(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.nativeEvent.isComposing ||
+                      e.shiftKey ||
+                      e.ctrlKey ||
+                      e.metaKey ||
+                      e.altKey
+                    )
+                      return;
+                    if (e.key === "Enter" && !job) {
+                      e.preventDefault();
+                      void ask();
+                    }
+                  }}
+                />
+                <div className="composerTools">
+                  <small>Shift + Enter 换行</small>
+                  {job ? (
+                    <>
+                      <button
+                        disabled={!q.trim()}
+                        onClick={async () => {
+                          try {
+                            await post("steer", { session, text: q });
+                            type("");
+                          } catch (e) {
+                            setStatus(String(e));
+                          }
+                        }}
+                      >
+                        追加指令
+                      </button>
+                      <button aria-label="停止" onClick={() => job.abort()}>
+                        <Square />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      aria-label="发送"
+                      title="发送"
+                      className="primary"
+                      disabled={!q.trim() || !!deciding}
+                      onClick={ask}
+                    >
+                      <ArrowUp />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p>尚未配置 ZLHub。请在 .env 中设置模型和密钥后重启服务。</p>
+          )}
+        </>
       )}
     </aside>
   );

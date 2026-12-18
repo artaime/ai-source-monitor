@@ -540,8 +540,22 @@ try {
     await click("助手");
     await page.getByText("雷达助手").waitFor();
     const input = page.getByLabel("给雷达助手发消息");
-    await input.press("Tab");
     assert.match(await input.inputValue(), /总结/);
+    await page.setViewportSize({ width: 1360, height: 890 });
+    const grip = await page
+      .getByRole("separator", { name: "调整助手宽度" })
+      .boundingBox();
+    assert.ok(grip);
+    await page.mouse.move(grip.x + 5, 260);
+    await page.mouse.down();
+    await page.mouse.move(grip.x - 115, 260, { steps: 5 });
+    await page.mouse.up();
+    const panelWidth = async () =>
+      (await page.locator(".agent").boundingBox())!.width;
+    assert.ok((await panelWidth()) > 480);
+    await page.locator(".agent").getByLabel("关闭", { exact: true }).click();
+    await click("助手");
+    assert.ok((await panelWidth()) > 480);
     await input.fill("");
     if (process.env.RADAR_TEST_AGENT !== "1") {
       await page.route("**/api/ask", (route) =>
@@ -557,7 +571,8 @@ try {
             turns: [
               {
                 question: "哪些订阅有问题？",
-                answer: "发现采集失败",
+                answer:
+                  "## 发现采集失败\n\n**检查** [来源](https://example.org)\n\n|来源|状态|\n|---|---|\n|示例|失败|\n\n```js\nconst x = 1;\n```",
                 status: "完成",
               },
             ],
@@ -566,9 +581,41 @@ try {
       );
       await input.fill("哪些订阅有问题？");
       await input.press("Enter");
-      await page.locator(".chatHint").filter({ hasText: "检查记录" }).waitFor();
-      await input.press("Tab");
+      await page.locator(".chatAnswer h2").waitFor();
       assert.match(await input.inputValue(), /检查记录/);
+      assert.equal(
+        await page.locator(".chatAnswer strong").innerText(),
+        "检查",
+      );
+      assert.equal(await page.locator(".chatAnswer td").count(), 2);
+      await page.locator(".chatAnswer pre code").waitFor();
+      assert.equal(await page.getByLabel("模型信息").count(), 0);
+      await page.route("**/api/sessions", (route) =>
+        route.fulfill({ json: [{ session: "demo", title: "测试历史" }] }),
+      );
+      await click("新建会话");
+      await click("切换会话");
+      await page.getByText("测试历史").waitFor();
+      await page.getByLabel("搜索会话").fill("其他");
+      await page.getByText("没有匹配的会话").waitFor();
+      await page.getByLabel("搜索会话").fill("");
+      await click("重命名会话");
+      await page.getByLabel("会话名称").fill("新名称");
+      await page.route("**/api/renameSession", (route) =>
+        route.fulfill({
+          json: [
+            { session: "demo", title: route.request().postDataJSON().text },
+          ],
+        }),
+      );
+      await page.locator(".sessionRow").getByText("保存").click();
+      await page.getByText("新名称").waitFor();
+      await page.route("**/api/deleteSession", (route) =>
+        route.fulfill({ json: [] }),
+      );
+      page.once("dialog", (dialog) => dialog.accept());
+      await click("删除会话");
+      await page.getByText("暂无历史会话").waitFor();
     }
     if (process.env.RADAR_TEST_AGENT === "1") {
       const panel = page.locator(".agent");
@@ -589,7 +636,7 @@ try {
       await click("新建会话");
       assert.equal(await panel.getByText(/已拒绝/).count(), 0);
       await click("切换会话");
-      await page.getByLabel("历史会话").selectOption({ index: 1 });
+      await page.locator(".sessionTitle").first().click();
       await panel.getByText(/已拒绝/).waitFor();
       await panel.getByRole("button", { name: "关闭" }).click();
       await click("消息源");

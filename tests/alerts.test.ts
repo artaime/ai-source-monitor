@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore } from "../store.ts";
 import { notifications } from "../notifications.ts";
+import { assistant } from "../agent.ts";
 import { validateMatch } from "../alerts.ts";
 
 const url = "https://github.com/example/deepseek-harness/releases";
@@ -245,6 +246,106 @@ test("只接受布尔判断和可核对的当前证据", () => {
     "无效",
   ])
     assert.throws(() => validateMatch(raw, item));
+});
+
+test("助手确认后所有版本都由模型判断，分级不绕过条件，重启后仅向指定群投递", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "radar-alert-"));
+  const path = join(dir, "test.sqlite");
+  const condition = "只提醒首次发布的候选版本，忽略正式版";
+  const judged: string[] = [];
+  const store = openStore(
+    path,
+    undefined,
+    async () => ({
+      level: "重要",
+      reason: "发布",
+      summary: "新版本",
+      evidence: "版本号",
+    }),
+    async (rule, item) => {
+      assert.equal(rule, condition);
+      judged.push(item.title);
+      return item.title === "v0.3.0-rc.6" ? item.title : null;
+    },
+  );
+  let close = store.close;
+  t.after(() => {
+    close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const id = store.save(feed("dsh-v0.3.0-rc.4"), url, 360);
+  await store.notify.configure(channel);
+  await store.notify.configure({
+    ...channel,
+    channelId: 0,
+    name: "其他群",
+    level: "关闭",
+    url: channel.url + "2",
+  });
+  const manage = store.manage;
+  const agent = assistant(
+    store.sources(),
+    store.articles(),
+    {
+      ZLHUB_API_KEY: "test",
+      ZLHUB_BASE_URL: "http://localhost",
+      ZLHUB_MODEL: "test",
+    },
+    { manage, session: "chat", page: "", history: "" },
+  );
+  const run = async (name: string, args = {}) =>
+    JSON.stringify(
+      await agent.state.tools
+        .find((tool) => tool.name === name)!
+        .execute("test", args, new AbortController().signal),
+    );
+  const channels = await run("list_dingtalk_channels");
+  assert.match(channels, /研发群/);
+  assert.doesNotMatch(channels, /mockToken|SECmock|access_token/);
+  const news = await run("search_news", { query: "dsh" });
+  assert.match(news, /dsh-v0.3.0-rc.4/);
+  assert.match(news, /北京时间/);
+  assert.doesNotMatch(news, /1797508376000/);
+  await run("propose_alert", { id, channelId: 1, action: "create", condition });
+  const action = manage.history("chat").actions[0];
+  assert.ok("ticket" in action);
+  const card = action.ticket;
+  assert.equal(card.alert?.name, "研发群");
+  assert.equal(card.alert?.condition, condition);
+  assert.doesNotMatch(JSON.stringify(card), /mockToken|SECmock/);
+  store.save(feed("dsh-v0.3.0-rc.5"), url, 360, id);
+  assert.equal(store.notify.view().logs.length, 0);
+  manage.decide(String(card.token), "chat", true);
+  const items = feed(
+    "dsh-v0.3.0-rc.6",
+    "dsh-v0.3.0",
+    "dsh-v0.4.0-alpha.1",
+    "dsh-v0.3.0-rc.5",
+  );
+  store.save(items, url, 360, id);
+  store.save(items, url, 360, id);
+  assert.equal(store.notify.view().logs.length, 0);
+  await store.rank.run(store.articles().find((a) => a.title === "v0.3.0")!.id);
+  assert.equal(store.notify.view().logs.length, 0);
+  for (let i = 0; i < 4; i++) await store.alerts.work();
+  assert.deepEqual(judged.sort(), ["v0.3.0", "v0.3.0-rc.6", "v0.4.0-alpha.1"]);
+  await store.rank.run(
+    store.articles().find((a) => a.title.endsWith("rc.6"))!.id,
+  );
+  assert.equal(store.notify.view().logs.length, 1);
+  store.close();
+  const db = new DatabaseSync(path);
+  close = () => db.close();
+  const sent: string[] = [];
+  const notify = notifications(db, async (target, _, body) => {
+    assert.equal(target.searchParams.get("access_token"), "mockToken");
+    sent.push(JSON.parse(body).text.content);
+    return { status: 200, code: 0 };
+  });
+  await notify.work();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /dsh-v0.3.0-rc.6/);
+  assert.equal(notify.view().logs[0].state, "已受理");
 });
 
 test("通知回执跨重启保留，旧卡只显示唯一的当前规则，变更后区分历史设置", async (t) => {

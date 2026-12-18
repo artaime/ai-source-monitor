@@ -95,6 +95,7 @@ export function management(
  DELETE FROM repairs WHERE token=new.token; END;
  UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op IN ('repair','edit','alert') AND status='待确认' AND created<unixepoch()*1000-1800000;
  UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op='rc' AND status='待确认';
+ CREATE TABLE IF NOT EXISTS chat_titles(session TEXT PRIMARY KEY,title TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,session TEXT,question TEXT,answer TEXT,status TEXT,created INTEGER);
  UPDATE chat SET status='中断' WHERE status='执行中';
  CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY,source INTEGER,at INTEGER,error TEXT,count INTEGER);
@@ -828,7 +829,9 @@ export function management(
   function sessions() {
     return db
       .prepare(
-        "SELECT session,substr(question,1,28) title FROM chat WHERE id IN (SELECT min(id) FROM chat GROUP BY session) ORDER BY (SELECT max(id) FROM chat c WHERE c.session=chat.session) DESC LIMIT 50",
+        `SELECT session,coalesce(title,substr(question,1,28)) title FROM chat
+        JOIN (SELECT session,min(id) id,max(id) latest FROM chat GROUP BY session) USING(session,id)
+        LEFT JOIN chat_titles USING(session) ORDER BY latest DESC`,
       )
       .all();
   }
@@ -867,6 +870,49 @@ export function management(
     log,
     history,
     sessions,
+    renameSession(session: string, title: string) {
+      if (
+        typeof title !== "string" ||
+        !title.trim() ||
+        title.trim().length > 60
+      )
+        throw Error("会话名称需为 1 至 60 个字符");
+      if (
+        !db
+          .prepare(
+            "INSERT OR REPLACE INTO chat_titles SELECT session,? FROM chat WHERE session=? LIMIT 1",
+          )
+          .run(title.trim(), session).changes
+      )
+        throw Error("会话不存在");
+    },
+    deleteSession(session: string) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (
+          db
+            .prepare("SELECT 1 FROM chat WHERE session=? AND status='执行中'")
+            .get(session)
+        )
+          throw Error("会话正在执行");
+        if (
+          !db.prepare("DELETE FROM chat WHERE session=?").run(session).changes
+        )
+          throw Error("会话不存在");
+        db.prepare("DELETE FROM chat_titles WHERE session=?").run(session);
+        db.prepare("DELETE FROM rejected_alerts WHERE session=?").run(session);
+        db.prepare(
+          "DELETE FROM approval_results WHERE token IN (SELECT token FROM approvals WHERE session=?)",
+        ).run(session);
+        db.prepare(
+          "UPDATE approvals SET status='已失效',decided=? WHERE session=? AND status='待确认'",
+        ).run(Date.now(), session);
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
     begin,
     finish,
   };

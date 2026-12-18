@@ -4,6 +4,7 @@ import { collect, checkRule } from "./feed.ts";
 import { openStore } from "./store.ts";
 import { repairable } from "./repair.ts";
 import { configured, assistant, discoverModels } from "./agent.ts";
+import type { ViewRequest } from "./workspaceTools.ts";
 
 const app = Fastify({ bodyLimit: 32000 });
 const port = Number(process.env.PORT || 4617);
@@ -86,6 +87,7 @@ type Input = {
   phrase: string;
   op: import("./management.ts").Operation;
   page: string;
+  view?: Record<string, unknown>;
   source: number;
   article: number;
   focus: string;
@@ -156,7 +158,21 @@ app.post<{ Body: Input; Params: { action: string } }>(
         await db.notify.work();
         return db.notify.view();
       }
-      if (action === "history") return db.manage.history(session);
+      if (action === "history")
+        return {
+          ...db.manage.history(session),
+          tasks: db.tasks.history(session),
+        };
+      if (action === "decideTask") {
+        await db.tasks.decide(session, req.body.token, value);
+        return { tasks: db.tasks.history(session) };
+      }
+      if (action === "renameSession" || action === "deleteSession") {
+        if (!req.body.session || session === "page") throw Error("会话无效");
+        if (action === "renameSession") db.manage.renameSession(session, text);
+        else db.manage.deleteSession(session);
+        return db.manage.sessions();
+      }
       if (action === "diagnose") return db.manage.diagnose(id);
       if (action === "editSource")
         return await db.manage.edit(
@@ -327,6 +343,24 @@ app.post<{ Body: Input; Params: { action: string } }>(
       if (running.has(session))
         return res.code(409).send({ message: "会话正在执行" });
       const history = db.manage.history(session);
+      const tasks = db.tasks.history(session);
+      const reissue =
+        /^(?:请|麻烦)?(?:重新|再)(?:给我|发给我|发我|生成|给|发|出|来)(?:一张|下|一下|一次)?(?:自定义通知)?(?:确认卡片?|卡片)[。！!？?]*$/.test(
+          text.trim(),
+        );
+      if (reissue && history.actions[0]?.created >= (tasks[0]?.created ?? 0)) {
+        try {
+          if (db.manage.reissueAlert(session)) {
+            const reply = "已按原条件重新生成通知卡，请在下方确认。";
+            db.manage.finish(db.manage.begin(session, text), reply, "完成");
+            return res
+              .type("text/event-stream")
+              .send("data: " + JSON.stringify({ delta: reply }) + "\n\n");
+          }
+        } catch (e) {
+          return res.code(409).send({ message: (e as Error).message });
+        }
+      }
       const all = db.sources(true);
       const article =
         req.body.article && Number.isSafeInteger(req.body.article)
@@ -335,19 +369,46 @@ app.post<{ Body: Input; Params: { action: string } }>(
       const context = {
         page: req.body.page,
         source: all.find((s) => s.id === req.body.source)?.id,
-        article: article && { title: article.title, source: article.source },
+        article: article && {
+          id: article.id,
+          title: article.title,
+          source: article.source,
+        },
         group: category,
+        view: req.body.view,
       };
-      const agent = assistant(all, db.articles(), process.env, {
+      const agent = assistant(all, [], process.env, {
         manage: db.manage,
+        store: db,
+        question: text,
         session,
         page: JSON.stringify(context),
         history: JSON.stringify({
-          turns: history.turns.slice(-5),
+          tasks: tasks.slice(0, 5).map(({ title, status, result, lines }) => ({
+            title,
+            status,
+            result,
+            targets: lines.slice(0, 8).join("\n").slice(0, 650),
+          })),
           actions: history.actions
             .slice(0, 4)
-            .map(({ label, id, status }) => ({ label, id, status })),
-        }).slice(-6000),
+            .map(({ label, id, status, name, receipt }) => ({
+              label,
+              id,
+              status,
+              name,
+              result: receipt && {
+                title: receipt.title,
+                channel: receipt.channel,
+                condition: receipt.condition,
+                active: receipt.active,
+              },
+            })),
+          turns: history.turns.slice(-5).map((t) => ({
+            question: String(t.question).slice(0, 500),
+            answer: String(t.answer).slice(0, 650),
+          })),
+        }),
       });
       running.set(session, agent);
       const turn = db.manage.begin(session, text);
@@ -359,7 +420,13 @@ app.post<{ Body: Input; Params: { action: string } }>(
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
       });
-      const send = (data: { delta?: string; url?: string; tool?: string }) => {
+      const send = (data: {
+        delta?: string;
+        url?: string;
+        tool?: string;
+        view?: ViewRequest;
+        cards?: { actions: typeof history.actions; tasks: typeof tasks };
+      }) => {
         answer += data.delta ?? "";
         if (!res.raw.destroyed)
           res.raw.write("data: " + JSON.stringify(data) + "\n\n");
@@ -368,19 +435,39 @@ app.post<{ Body: Input; Params: { action: string } }>(
       const timer = setTimeout(() => agent.abort(), 90000);
       res.raw.on("close", () => agent.abort());
       agent.subscribe((e) => {
-        if (e.type === "turn_start" && ++turns > 5) agent.abort();
+        if (e.type === "turn_start") {
+          if (++turns > 12) agent.abort();
+          if (answer && !answer.endsWith("\n\n")) send({ delta: "\n\n" });
+        }
         if (
+          !reissue &&
           e.type === "message_update" &&
           e.assistantMessageEvent.type === "text_delta"
         )
           send({ delta: e.assistantMessageEvent.delta });
-        if (e.type === "tool_execution_start") send({ tool: e.toolName });
+        if (e.type === "tool_execution_start")
+          send({
+            tool:
+              agent.state.tools.find((tool) => tool.name === e.toolName)
+                ?.label ?? "正在查询",
+          });
         if (
           e.type === "tool_execution_end" &&
-          e.toolName === "suggest_source" &&
+          !e.isError &&
+          e.toolName.startsWith("propose_")
+        )
+          send({
+            cards: {
+              actions: db.manage.history(session).actions,
+              tasks: db.tasks.history(session),
+            },
+          });
+        if (
+          e.type === "tool_execution_end" &&
+          ["suggest_source", "show_view"].includes(e.toolName) &&
           !e.isError
         )
-          send({ url: e.result.details.url });
+          send({ url: e.result.details.url, view: e.result.details.view });
       });
       try {
         await agent.prompt(text);
@@ -391,6 +478,15 @@ app.post<{ Body: Input; Params: { action: string } }>(
         ) {
           status = last.stopReason === "aborted" ? "已停止" : "失败";
           send({ delta: "\n" + status });
+        } else if (reissue) {
+          const pending =
+            db.manage.history(session).actions.some((a) => "ticket" in a) ||
+            db.tasks.history(session).some((t) => t.status === "待确认");
+          send({
+            delta: pending
+              ? "请核对下方的待确认卡片。"
+              : "本次未生成确认卡，请补充要重新申请的操作和条件。",
+          });
         }
       } catch {
         status = "失败";

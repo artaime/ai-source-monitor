@@ -2,6 +2,7 @@ import { management } from "./management.ts";
 import { ranking } from "./ranking.ts";
 import { notifications } from "./notifications.ts";
 import { alerts } from "./alerts.ts";
+import { assistantTasks } from "./assistantTasks.ts";
 import { DatabaseSync } from "node:sqlite";
 import { collect, type Rule, checkRule } from "./feed.ts";
 export type Source = Rule & {
@@ -217,16 +218,17 @@ export function openStore(
     }
   }
   async function check(s: Source) {
-    if (busy.has(s.id) || s.paused || s.removed) return;
+    if (busy.has(s.id) || s.paused || s.removed) return false;
     const stamp = manage.stamp(s.id);
     busy.add(s.id);
     try {
       const feed = await fetchFeed(s.url, s, s.cursor);
-      if (stamp !== manage.stamp(s.id)) return;
+      if (stamp !== manage.stamp(s.id)) return false;
       const current = sources().find((x) => x.id === s.id);
       if (current && !current.paused)
         save(feed, s.url, current.minutes, s.id, current);
       manage.log(s.id, "", feed.items.length);
+      return true;
     } catch (e) {
       if (stamp !== manage.stamp(s.id)) return;
       manage.log(s.id, String(e).slice(0, 160), 0);
@@ -238,6 +240,7 @@ export function openStore(
         Date.now() + Math.min(3600000, 300000 * 2 ** s.failures),
         s.id,
       );
+      return false;
     } finally {
       busy.delete(s.id);
     }
@@ -256,7 +259,7 @@ export function openStore(
         : "UPDATE articles SET star=? WHERE id IN (SELECT article FROM links WHERE key=(SELECT key FROM links WHERE article=?))",
     ).run(+value, id);
   }
-  return {
+  const store = {
     manage,
     rank,
     notify,
@@ -272,4 +275,5 @@ export function openStore(
     mark,
     close: () => db.close(),
   };
+  return { ...store, tasks: assistantTasks(db, store) };
 }

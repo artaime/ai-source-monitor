@@ -118,3 +118,26 @@ test("重启保留审批和会话，隔离历史并标记中断", (t) => {
   assert.equal(db.sources()[0].paused, 1);
   assert.equal(db.manage.history("chat1").actions[0].status, "已执行");
 });
+
+test("管理会话保留原问题，删除时隔离其他会话并撤销待确认操作", (t) => {
+  const db = openStore(":memory:");
+  t.after(() => db.close());
+  db.save(feed("a"), "one", 30);
+  const m = db.manage;
+  const id = m.begin("one", "原始问题");
+  assert.throws(() => m.deleteSession("one"), /正在执行/);
+  m.finish(id, "回复", "完成");
+  m.finish(m.begin("two", "另一会话"), "完成", "完成");
+  m.finish(m.begin("one", "追问"), "回复", "完成");
+  const pending = m.propose(1, "pause", "one");
+  assert.throws(() => m.renameSession("one", " "), /会话名称/);
+  m.renameSession("one", "新名称");
+  assert.equal(m.sessions()[0].title, "新名称");
+  assert.equal(m.history("one").turns[0].question, "原始问题");
+  m.deleteSession("one");
+  assert.equal(m.sessions().length, 1);
+  assert.equal(m.history("two").turns.length, 1);
+  assert.equal(m.history("one").turns.length, 0);
+  assert.throws(() => m.decide(pending.token, "one", true));
+  assert.equal(db.sources()[0].paused, 0);
+});

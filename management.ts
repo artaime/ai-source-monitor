@@ -4,6 +4,8 @@ import type { Source } from "./store.ts";
 import { repairable, testRepair, type Repair } from "./repair.ts";
 import { checkRule, type Feed, type collect } from "./feed.ts";
 import type { Preference } from "./analysis.ts";
+import { isDingTalk } from "./dingtalk.ts";
+import { alertRules } from "./alerts.ts";
 
 export type SourceEdit = Pick<
   Source,
@@ -17,7 +19,23 @@ type EditPreview = {
   samples: string[];
 };
 
+type AlertPreview = {
+  channelId: number;
+  name: string;
+  paused: boolean;
+  previous: string | null;
+  condition: string | null;
+};
+export type AlertReceipt = {
+  title: string;
+  channel: string;
+  channelId: number;
+  condition: string | null;
+  ruleId: number | null;
+  active: boolean;
+};
 export const labels = {
+  alert: "自定义通知",
   edit: "编辑消息源",
   repair: "修复采集规则",
   remove: "移除订阅",
@@ -29,6 +47,7 @@ export const labels = {
 };
 export type Operation = keyof typeof labels;
 export type Ticket = {
+  alert?: AlertPreview;
   edit?: EditPreview;
   repair?: Repair;
   token: string;
@@ -49,6 +68,7 @@ export function management(
   applyFeed: (feed: Feed, source: Source, baseline?: boolean) => void,
   fetchFeed: typeof collect,
   preference: (scope: string, pref: Preference) => void,
+  detachSource: (id: number) => void,
 ) {
   if (
     !db
@@ -69,9 +89,12 @@ export function management(
  UPDATE source_versions SET stamp=hex(randomblob(16)) WHERE id=new.id; END;
  CREATE TABLE IF NOT EXISTS approvals(token TEXT PRIMARY KEY,session TEXT,source INTEGER,op TEXT,minutes INTEGER,digest TEXT,status TEXT,created INTEGER,decided INTEGER);
  CREATE TABLE IF NOT EXISTS repairs(token TEXT PRIMARY KEY, preview TEXT, feed TEXT);
+ CREATE TABLE IF NOT EXISTS approval_results(token TEXT PRIMARY KEY,name TEXT,alert TEXT);
+ CREATE TABLE IF NOT EXISTS rejected_alerts(session TEXT PRIMARY KEY,token TEXT,preview TEXT);
  CREATE TRIGGER IF NOT EXISTS clear_repair AFTER UPDATE OF status ON approvals WHEN new.status<>'待确认' BEGIN
  DELETE FROM repairs WHERE token=new.token; END;
- UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op IN ('repair','edit') AND status='待确认' AND created<unixepoch()*1000-1800000;
+ UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op IN ('repair','edit','alert') AND status='待确认' AND created<unixepoch()*1000-1800000;
+ UPDATE approvals SET status='已失效',decided=unixepoch()*1000 WHERE op='rc' AND status='待确认';
  CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,session TEXT,question TEXT,answer TEXT,status TEXT,created INTEGER);
  UPDATE chat SET status='中断' WHERE status='执行中';
  CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY,source INTEGER,at INTEGER,error TEXT,count INTEGER);
@@ -124,6 +147,108 @@ export function management(
         .all(id),
     };
   }
+  function dingChannels() {
+    return db
+      .prepare(
+        "SELECT id,name,url FROM delivery_settings WHERE url<>'' ORDER BY id",
+      )
+      .all()
+      .filter((row) => isDingTalk(new URL(String(row.url))))
+      .map((row) => ({
+        id: Number(row.id),
+        name: String(row.name),
+        alerts: alertRules(db, Number(row.id)),
+      }));
+  }
+  function checkedCondition(value: unknown) {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!text || text.length > 1500)
+      throw Error("请用 1 至 1500 字描述通知条件");
+    return text;
+  }
+  function alert(
+    id: number,
+    channelId: number,
+    action: "create" | "update" | "remove",
+    condition: string | undefined,
+    session: string,
+  ) {
+    const channel = dingChannels().find((c) => c.id === channelId);
+    if (!channel) throw Error("请选择已配置的钉钉群");
+    if (!["create", "update", "remove"].includes(action))
+      throw Error("通知操作无效");
+    const previous =
+      channel.alerts.find((a) => a.source === id)?.condition ?? null;
+    if (action === "create" && previous)
+      throw Error("已有条件，请核对后再申请修改");
+    if (action !== "create" && !previous)
+      throw Error("该来源在此群没有自定义通知");
+    const next = action === "remove" ? null : checkedCondition(condition);
+    if (previous === next) throw Error("通知条件没有变化");
+    return savePreview(
+      id,
+      "alert",
+      session,
+      {
+        channelId,
+        name: channel.name,
+        paused: !!db.prepare("SELECT paused FROM sources WHERE id=?").get(id)
+          ?.paused,
+        previous,
+        condition: next,
+      },
+      null,
+    );
+  }
+  function setAlert(id: number, channelId: number, condition: string | null) {
+    db.prepare("DELETE FROM alert_rules WHERE source=? AND channelId=?").run(
+      id,
+      channelId,
+    );
+    if (condition)
+      db.prepare(
+        "INSERT INTO alert_rules(source,channelId,condition) VALUES(?,?,?)",
+      ).run(id, channelId, condition);
+  }
+  function addAlert(
+    source: number | number[],
+    channelId: number | undefined,
+    condition: unknown,
+  ) {
+    const ids = [...new Set(Array.isArray(source) ? source : [source])];
+    const exists = db.prepare("SELECT 1 FROM sources WHERE id=? AND removed=0");
+    if (
+      !ids.length ||
+      ids.some((id) => !Number.isSafeInteger(id) || !exists.get(id))
+    )
+      throw Error("请选择有效的消息源");
+    const channel = dingChannels().find((c) => c.id === channelId);
+    if (!channel) throw Error("请选择已配置的钉钉群");
+    if (channel.alerts.some((a) => ids.includes(a.source)))
+      throw Error("所选来源已有通知条件，请重新选择或直接编辑");
+    db.prepare(
+      "INSERT INTO alert_rules(source,channelId,condition) SELECT value,?,? FROM json_each(?)",
+    ).run(channel.id, checkedCondition(condition), JSON.stringify(ids));
+  }
+  function editAlert(ruleId: number, condition: string | null) {
+    if (!Number.isSafeInteger(ruleId)) throw Error("通知条件无效");
+    const next = condition === null ? null : checkedCondition(condition);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const rule = db
+        .prepare(
+          "SELECT source,channelId,condition FROM alert_rules WHERE id=?",
+        )
+        .get(ruleId);
+      if (!rule) throw Error("通知条件已变化，请刷新后重新编辑");
+      if (next !== rule.condition)
+        setAlert(Number(rule.source), Number(rule.channelId), next);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
   function describe(id: number, op: Operation, minutes = 0) {
     const s = db.prepare("SELECT * FROM sources WHERE id=?").get(id) as
       | Source
@@ -165,6 +290,15 @@ export function management(
         JSON.stringify([
           stamp(id),
           data,
+          ...(op === "alert"
+            ? [
+                db
+                  .prepare(
+                    "SELECT d.id,d.name,d.url,a.id AS ruleId,a.condition FROM delivery_settings d LEFT JOIN alert_rules a ON a.channelId=d.id AND a.source=? WHERE d.url<>'' ORDER BY d.id",
+                  )
+                  .all(id),
+              ]
+            : []),
           op === "purge"
             ? rows
             : op === "repair"
@@ -178,7 +312,8 @@ export function management(
     return { data, digest };
   }
   function propose(id: number, op: Operation, session: string, minutes = 0) {
-    if (op === "repair" || op === "edit") throw Error("请先预览变更");
+    if (op === "repair" || op === "edit" || op === "alert")
+      throw Error("请先预览变更");
     return ticketFor(id, op, session, minutes);
   }
   function ticketFor(
@@ -359,8 +494,8 @@ export function management(
     return savePreview(id, "repair", session, preview, feed);
   }
   function savePreview<
-    K extends "repair" | "edit",
-    P extends Repair | EditPreview,
+    K extends "repair" | "edit" | "alert",
+    P extends Repair | EditPreview | AlertPreview,
   >(id: number, op: K, session: string, preview: P, feed: Feed | null) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -381,6 +516,7 @@ export function management(
     }
   }
   function purge(id: number) {
+    db.prepare("DELETE FROM alert_jobs WHERE source=?").run(id);
     const records = db
       .prepare(
         `SELECT DISTINCT l.key FROM articles a JOIN links l ON l.article=a.id WHERE a.source=?`,
@@ -432,20 +568,50 @@ export function management(
       if (approve) {
         if (op === "purge" && phrase !== "彻底删除")
           throw Error("请输入「彻底删除」");
-        if (describe(id, op, Number(row.minutes)).digest !== row.digest)
+        const { data, digest } = describe(id, op, Number(row.minutes));
+        let name = data.name;
+        let receipt: AlertReceipt | undefined;
+        if (digest !== row.digest)
           throw Error("来源或影响范围已变化，请重新发起");
-        if (op === "repair" || op === "edit") {
+        if (op === "remove" || op === "purge")
+          db.prepare("DELETE FROM alert_rules WHERE source=?").run(id);
+        if (op === "repair" || op === "edit" || op === "alert") {
           const saved = db
             .prepare("SELECT * FROM repairs WHERE token=?")
             .get(token);
           if (!saved || Date.now() - Number(row.created) > 1800000)
             throw Error("预览已过期，请重新测试");
-          if (op === "edit") {
+          if (op === "alert") {
+            const alert = JSON.parse(String(saved.preview)) as AlertPreview;
+            const { channelId, condition } = alert;
+            setAlert(id, channelId, condition);
+            receipt = {
+              title: !condition
+                ? "自定义通知已关闭"
+                : alert.previous
+                  ? "自定义通知已更新"
+                  : "自定义通知已开启",
+              channel: alert.name,
+              channelId,
+              condition,
+              ruleId: condition
+                ? Number(
+                    db
+                      .prepare(
+                        "SELECT id FROM alert_rules WHERE source=? AND channelId=?",
+                      )
+                      .get(id, channelId)!.id,
+                  )
+                : null,
+              active: !!condition,
+            };
+          } else if (op === "edit") {
             const { before, after: s } = JSON.parse(
               String(saved.preview),
             ) as EditPreview;
             const feed = JSON.parse(String(saved.feed)) as Feed | null;
             unique(id, s);
+            name = s.name;
             db.prepare(
               `UPDATE sources SET name=?,url=?,mode=?,selector=?,category=?,minutes=?,paused=?,
               next=CASE WHEN minutes<>? OR paused<>? THEN ? ELSE next END WHERE id=?`,
@@ -465,6 +631,7 @@ export function management(
             if (s.focus !== before.focus || s.must !== before.must)
               preference("source:" + id, s);
             if (feed) {
+              db.prepare("DELETE FROM alert_rules WHERE source=?").run(id);
               // A different feed can reuse the same UID, especially the fixed region UID.
               db.prepare("UPDATE articles SET uid=?||id WHERE source=?").run(
                 "archived:" + randomUUID() + ":",
@@ -494,8 +661,10 @@ export function management(
               id,
             );
           }
-        } else if (op === "purge") purge(id);
-        else if (op === "interval")
+        } else if (op === "purge") {
+          detachSource(id);
+          purge(id);
+        } else if (op === "interval")
           db.prepare("UPDATE sources SET minutes=?,next=? WHERE id=?").run(
             row.minutes,
             Date.now(),
@@ -510,10 +679,20 @@ export function management(
             Date.now(),
             id,
           );
+        if (op === "remove") detachSource(id);
+        if (session !== "page")
+          db.prepare(
+            "INSERT INTO approval_results(token,name,alert) VALUES(?,?,?)",
+          ).run(token, name, receipt ? JSON.stringify(receipt) : null);
         db.prepare(
           "UPDATE approvals SET status='已失效',decided=? WHERE source=? AND token<>? AND status='待确认'",
         ).run(Date.now(), id, token);
       }
+      if (!approve && op === "alert")
+        db.prepare(
+          `INSERT OR REPLACE INTO rejected_alerts(session,token,preview)
+          SELECT ?,token,preview FROM repairs WHERE token=?`,
+        ).run(session, token);
       db.prepare("UPDATE approvals SET status=?,decided=? WHERE token=?").run(
         approve ? "已执行" : "已拒绝",
         Date.now(),
@@ -525,6 +704,26 @@ export function management(
       throw e;
     }
   }
+  function reissueAlert(session: string) {
+    const row = db
+      .prepare(
+        `SELECT a.*,r.preview FROM approvals a
+      LEFT JOIN rejected_alerts r ON r.token=a.token AND r.session=a.session
+      WHERE a.session=? ORDER BY a.rowid DESC LIMIT 1`,
+      )
+      .get(session);
+    if (!row?.preview || row.status !== "已拒绝") return;
+    const source = Number(row.source);
+    if (describe(source, "alert").digest !== row.digest)
+      throw Error("来源或通知设置已变化，请重新指定来源、群和通知条件");
+    return savePreview(
+      source,
+      "alert",
+      session,
+      JSON.parse(String(row.preview)) as AlertPreview,
+      null,
+    );
+  }
   function history(session: string) {
     const turns = db
       .prepare(
@@ -534,16 +733,56 @@ export function management(
       .reverse();
     const actions = db
       .prepare(
-        "SELECT * FROM approvals WHERE session=? ORDER BY created DESC LIMIT 30",
+        `SELECT a.*,r.name,r.alert FROM approvals a LEFT JOIN approval_results r ON r.token=a.token
+        WHERE a.session=? ORDER BY a.rowid DESC LIMIT 30`,
       )
       .all(session)
       .map((row) => {
         const op = row.op as Operation;
         const summary = {
-          label: labels[op],
+          created: Number(row.created),
+          decided: Number(row.decided) || undefined,
+          name: row.name ? String(row.name) : undefined,
+          minutes: Number(row.minutes),
+          op,
+          receipt: undefined as AlertReceipt | undefined,
+          label: labels[op] ?? "旧版提醒",
           id: row.source,
           status: row.status,
         };
+        if (op === "alert" && row.status === "已执行") {
+          if (row.alert) {
+            const receipt = JSON.parse(String(row.alert)) as AlertReceipt;
+            receipt.active =
+              !!receipt.ruleId &&
+              !!db
+                .prepare("SELECT 1 FROM alert_rules WHERE id=?")
+                .get(receipt.ruleId);
+            summary.receipt = receipt;
+          } else if (!row.name) {
+            // Earlier versions discarded the preview. Show only an unambiguous current rule.
+            const rules = db
+              .prepare(
+                `SELECT r.id,r.channelId,r.condition,d.name channel,s.name
+              FROM alert_rules r JOIN sources s ON s.id=r.source JOIN delivery_settings d ON d.id=r.channelId
+              WHERE r.source=? AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.source=r.source
+                AND a.op IN ('alert','purge') AND a.status='已执行' AND a.decided>?) LIMIT 2`,
+              )
+              .all(row.source, row.decided);
+            if (rules.length === 1) {
+              const rule = rules[0];
+              summary.name = String(rule.name);
+              summary.receipt = {
+                title: "自定义通知 · 当前已开启",
+                channel: String(rule.channel),
+                channelId: Number(rule.channelId),
+                condition: String(rule.condition),
+                ruleId: Number(rule.id),
+                active: true,
+              };
+            }
+          }
+        }
         if (row.status === "待确认") {
           try {
             const { data, digest } = describe(
@@ -551,34 +790,34 @@ export function management(
               op,
               Number(row.minutes),
             );
-            const repair =
-              op === "repair" || op === "edit"
-                ? db
-                    .prepare("SELECT preview FROM repairs WHERE token=?")
-                    .get(row.token)
-                : null;
+            const hasPreview =
+              op === "repair" || op === "edit" || op === "alert";
+            const saved = hasPreview
+              ? db
+                  .prepare("SELECT preview FROM repairs WHERE token=?")
+                  .get(row.token)
+              : null;
             if (
-              (op === "repair" || op === "edit") &&
-              (!repair || Date.now() - Number(row.created) > 1800000)
+              hasPreview &&
+              (!saved || Date.now() - Number(row.created) > 1800000)
             )
               return { ...summary, status: "已失效" };
-            if (digest === row.digest)
+            if (digest === row.digest) {
+              const preview = saved
+                ? JSON.parse(String(saved.preview))
+                : undefined;
               return {
                 ...summary,
                 ticket: {
                   ...data,
                   session,
                   token: row.token,
-                  repair:
-                    repair && op === "repair"
-                      ? JSON.parse(String(repair.preview))
-                      : undefined,
-                  edit:
-                    repair && op === "edit"
-                      ? JSON.parse(String(repair.preview))
-                      : undefined,
+                  repair: op === "repair" ? preview : undefined,
+                  edit: op === "edit" ? preview : undefined,
+                  alert: op === "alert" ? preview : undefined,
                 },
               };
+            }
           } catch {}
           return { ...summary, status: "已失效" };
         }
@@ -614,6 +853,12 @@ export function management(
       ).run(text, session);
     },
     stamp,
+    dingChannels,
+    alert,
+    reissueAlert,
+    setAlert,
+    addAlert,
+    editAlert,
     edit,
     repair,
     propose,

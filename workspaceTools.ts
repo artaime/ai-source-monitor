@@ -1,0 +1,27 @@
+export type ViewRequest = {
+  page: string;
+  source?: number;
+  sources?: number[];
+  width?: number;
+  article?: number;
+  group?: string;
+  query?: string;
+  tab?: string;
+  level?: string;
+  reaction?: string;
+  grouped?: boolean;
+  archived?: boolean;
+  channelId?: number;
+  groupId?: number;
+  sort?: string;
+  status?: string;
+  collapsed?: boolean;
+  url?: string;
+  mode?: string;
+  selector?: string;
+  category?: string;
+  minutes?: number;
+  initialLimit?: number;
+  focus?: string;
+  must?: string;
+};

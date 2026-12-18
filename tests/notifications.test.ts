@@ -14,8 +14,6 @@ const cutoff = Date.parse("2026-12-16T00:30:00Z");
 const options = {
   url: "https://1.1.1.1/secret",
   level: "重要",
-  time: "08:30",
-  daily: true,
 };
 const result = {
   level: "重要" as const,
@@ -39,8 +37,187 @@ INSERT INTO articles VALUES(1,1,'标题','https://example.com',1,NULL);`);
       JSON.stringify({ ...result, level }),
     );
   }
-  return { db, notify, start, record, at: (t: number) => (time = t) };
+  function group(channels = [1]) {
+    db.exec(
+      "ALTER TABLE articles ADD COLUMN summary TEXT; UPDATE links SET fresh=1;",
+    );
+    db.prepare("UPDATE articles SET added=?").run(time);
+    return notify.groups.save({
+      id: 0,
+      name: "订阅简报",
+      time: "08:30",
+      enabled: true,
+      sources: [1],
+      levels: ["重要", "精选"],
+      channels,
+    });
+  }
+  return { db, notify, start, record, group, at: (t: number) => (time = t) };
 }
+test("升级停止默认简报，不补发旧任务，保留历史及即时提醒", async (t) => {
+  const sent: string[] = [];
+  const f = fixture(async (_, __, body) => {
+    sent.push(JSON.parse(body).kind);
+    return 200;
+  });
+  t.after(() => f.db.close());
+  await f.notify.configure(options);
+  f.db.exec(`UPDATE delivery_settings SET daily=1;
+ INSERT INTO reports VALUES(1,2,'[]');
+ INSERT INTO deliveries(kind,ref,channelId,state,due) VALUES('简报',2,1,'等待重试',1),('简报',1,1,'已受理',1);`);
+  f.record(1);
+  f.at(cutoff);
+  const n = f.start();
+  await n.work();
+  f.at(cutoff + 86400000);
+  await n.work();
+  assert.deepEqual(sent, ["提醒"]);
+  assert.deepEqual(n.view().groups, []);
+  assert.equal("reports" in n.view(), false);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM reports").get()!.n, 1);
+  assert.equal(
+    n.view().logs.find((l) => l.kind === "简报" && l.ref === 2)?.state,
+    "已取消",
+  );
+  assert.equal(
+    n.view().logs.find((l) => l.kind === "简报" && l.ref === 1)?.state,
+    "已受理",
+  );
+  assert.equal(
+    f.db.prepare("SELECT daily FROM delivery_settings WHERE id=1").get()!.daily,
+    0,
+  );
+});
+test("独立简报按来源和手动优先等级筛选，同刻同群分开投递，补报不重复", async (t) => {
+  const sent: string[] = [];
+  const f = fixture(async (_, __, body) => {
+    sent.push(JSON.parse(body).text.content);
+    return 200;
+  });
+  t.after(() => f.db.close());
+  f.db.exec(`ALTER TABLE articles ADD COLUMN summary TEXT DEFAULT '原摘要';
+  INSERT INTO sources VALUES(2,0,0,'另一来源',1,'','auto');`);
+  const n = f.notify;
+  for (const name of ["研发", "产品"])
+    await n.configure({
+      ...options,
+      name,
+      channelId: 0,
+      level: "关闭",
+      url: "https://oapi.dingtalk.com/robot/send?access_token=" + name,
+    });
+  const [a, b] = n.view().channels.map((c) => c.id);
+  const cfg = {
+    id: 0,
+    name: "研发早报",
+    time: "08:30",
+    sources: [1],
+    levels: ["普通"],
+    channels: [a, b],
+    enabled: true,
+  };
+  const id = n.groups.save(cfg);
+  assert.throws(() => n.groups.save(cfg), /不重复/);
+  assert.throws(
+    () => n.groups.save({ ...cfg, name: "空", sources: [] }),
+    /消息源/,
+  );
+  assert.throws(
+    () => n.groups.save({ ...cfg, name: "空", channels: [999] }),
+    /通知渠道/,
+  );
+  assert.throws(
+    () => n.groups.save({ ...cfg, name: "空", levels: ["低"] }),
+    /等级/,
+  );
+  const second = n.groups.save({
+    ...cfg,
+    name: "快讯",
+    sources: [2],
+    levels: ["未分级"],
+    channels: [a],
+  });
+  n.groups.save({
+    ...cfg,
+    name: "午报",
+    sources: [2],
+    levels: ["未分级"],
+    channels: [a],
+    time: "12:00",
+  });
+  f.record(1);
+  f.db
+    .exec(`UPDATE articles SET added=${cutoff - 1}; UPDATE links SET fresh=1;UPDATE ranks SET manualLevel='普通';
+    INSERT INTO articles VALUES(2,2,'新消息','https://example.org/2',${cutoff - 1},NULL,'摘要二'),(3,2,'基线','x',${cutoff - 1},NULL,''),
+    (4,2,'不感兴趣','y',${cutoff - 1},NULL,''),(5,2,'边界','z',${cutoff},NULL,'');
+    INSERT INTO links VALUES(2,'2',1),(3,'3',0),(4,'4',1),(5,'5',1);
+    INSERT INTO ranks(key,article,feedback) VALUES('2',2,0),('3',3,0),('4',4,-1),('5',5,0);`);
+  await n.work();
+  assert.equal(sent.length, 0);
+  f.at(cutoff);
+  await n.work();
+  await f.start().work();
+  assert.equal(sent.length, 3);
+  assert.equal(
+    sent.filter((s) => s.includes("研发早报") && s.includes("【普通】标题"))
+      .length,
+    2,
+  );
+  assert.equal(
+    sent.filter((s) => s.includes("快讯") && s.includes("【未分级】新消息"))
+      .length,
+    1,
+  );
+  assert.doesNotMatch(sent.join(""), /基线|不感兴趣|边界|午报/);
+  assert.deepEqual(n.groups.history(id)[0].missing, ["测试源"]);
+  assert.deepEqual(n.groups.history(second)[0].missing, []);
+  assert.equal(n.view().logs.filter((l) => l.title === "研发早报").length, 2);
+  f.at(cutoff + 4 * 3600000);
+  await n.work();
+  assert.equal(sent.length, 4);
+  assert.match(sent[3], /午报/);
+  assert.match(sent[3], /边界/);
+  n.groups.remove(id);
+  assert.deepEqual(n.groups.history(id), []);
+  assert.equal(n.groups.history(second).length, 1);
+});
+test("分组暂停取消待重试任务，更换地址不会转发原组消息", async (t) => {
+  const f = fixture(async () => 503);
+  t.after(() => f.db.close());
+  const n = f.notify;
+  await n.configure({ ...options, level: "关闭" });
+  await n.configure({
+    ...options,
+    channelId: 0,
+    name: "另一群",
+    level: "关闭",
+    url: "https://oapi.dingtalk.com/robot/send?access_token=mock",
+  });
+  const config = {
+    id: 0,
+    name: "早报",
+    time: "08:30",
+    levels: ["未分级"],
+    enabled: true,
+    channels: [1, 2],
+    sources: [1],
+  };
+  const id = n.groups.save(config);
+  f.db.exec(
+    `ALTER TABLE articles ADD COLUMN summary TEXT; UPDATE articles SET added=${cutoff - 1};UPDATE links SET fresh=1`,
+  );
+  f.at(cutoff);
+  await n.work();
+  assert.equal(n.view().logs.filter((l) => l.state === "等待重试").length, 2);
+  await n.configure({ ...options, channelId: 2, clear: true });
+  assert.equal(n.view().logs.find((l) => l.channelId === 2)?.state, "已取消");
+  assert.equal(n.view().logs.find((l) => l.channelId === 1)?.state, "等待重试");
+  assert.deepEqual(n.groups.list()[0].channels, [1]);
+  n.groups.save({ ...n.groups.list()[0], id, enabled: false });
+  assert.ok(n.view().logs.every((l) => l.state === "已取消"));
+  await n.configure({ ...options, clear: true });
+  assert.deepEqual(n.groups.list()[0].channels, []);
+});
 test("仅提醒新入选版本，按北京时间左闭右开补报，已受理只列索引，空报静默", async (t) => {
   const bodies: string[] = [];
   const receiver = createServer(async (req, res) => {
@@ -68,14 +245,16 @@ test("仅提醒新入选版本，按北京时间左闭右开补报，已受理�
   const n = f.notify;
   f.record(0, "普通");
   await n.configure(options);
+  const group = f.group();
   assert.ok(!JSON.stringify(n.view()).includes("secret"));
   f.record(1);
   f.record(1);
   await n.work();
   assert.equal(bodies.length, 1);
   f.at(cutoff);
-  f.record(2, "精选");
   await f.start().work();
+  f.db.prepare("UPDATE articles SET added=?").run(cutoff);
+  f.record(2, "精选");
   assert.equal(bodies.length, 2);
   const digest = JSON.parse(bodies[1]);
   assert.equal(digest.stop, cutoff);
@@ -88,7 +267,7 @@ test("仅提醒新入选版本，按北京时间左闭右开补报，已受理�
   f.at(cutoff + 86400000 * 2);
   await n.work();
   assert.equal(bodies.length, 3);
-  assert.equal(n.view().reports.length, 2);
+  assert.equal(n.groups.history(group).length, 2);
   f.db.close();
 });
 test("失败跨重启重试，超时需确认，幂等键保持不变，禁用后不补发", async (t) => {
@@ -153,7 +332,9 @@ test("磁盘重启后补发积压提醒和简报，中断的测试任务保持�
     "UPDATE deliveries SET state='发送中'; INSERT INTO sources(id,name,removed,paused) VALUES(1,'源',0,0); INSERT INTO articles(id,source,title,address) VALUES(1,1,'消息','https://example.org'); INSERT INTO ranks(key,article,version,fresh) VALUES('a',1,1,1)",
   );
   first.function("notification_time", () => cutoff - 1);
-  first.prepare("UPDATE delivery_settings SET cursor=?").run(cutoff - 86400000);
+  first.exec(
+    'INSERT INTO links(article,key,fresh) VALUES(1,\'a\',1);UPDATE articles SET added=2;INSERT INTO briefing_groups(config,cursor) VALUES (\'{"enabled":true,"name":"早报","sources":[1],"channels":[1],"time":"08:30","levels":["重要"]}\',1)',
+  );
   first.prepare("UPDATE ranks SET result=?").run(JSON.stringify(result));
   first.close();
   const second = new DatabaseSync(path);
@@ -178,7 +359,7 @@ test("磁盘重启后补发积压提醒和简报，中断的测试任务保持�
       n.view().logs.find((l) => l.kind === "测试")?.state,
       "结果未知",
     );
-    assert.equal(n.view().reports[0].items[0].indexedOnly, true);
+    assert.equal(n.groups.history(1)[0].items[0].indexedOnly, true);
   } finally {
     second.close();
   }
@@ -199,6 +380,10 @@ test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
     keyword: "科技观察",
   });
   assert.doesNotMatch(JSON.stringify(n.view()), /SECdemo|mockToken/);
+  assert.equal(n.channelField(1, "url"), url + "?access_token=mockToken");
+  assert.equal(n.channelField(1, "secret"), "SECdemo");
+  assert.throws(() => n.channelField(1, "keyword" as "secret"));
+  assert.throws(() => n.channelField(999, "secret"));
   n.test();
   await n.work();
   const l = n.view().logs[0];
@@ -218,6 +403,7 @@ test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
     calls[0].target.searchParams.get("sign"),
   );
   assert.equal(n.view().logs[0].state, "已受理");
+  f.group();
   f.record(1);
   await n.work();
   assert.match(calls[2].body, /重要提醒.*摘要/);
@@ -301,7 +487,7 @@ test("升级保留旧机器人、加签和最近一次测试记录", () => {
   const [old] = n.view().channels;
   assert.equal(old.name, "钉钉群机器人");
   assert.equal(old.signed, true);
-  assert.equal(old.time, "09:15");
+  assert.equal("daily" in old, false);
   assert.equal(old.lastTest?.state, "已受理");
   assert.equal(n.view().logs[0].channelId, old.id);
   db.close();
@@ -333,6 +519,7 @@ test("多个机器人独立测试、去重、简报和移除", async () => {
   await n.configure(two);
   await assert.rejects(n.configure({ ...two, name: "第三群" }), /已存在/);
   const id = n.view().channels[1].id;
+  f.group([1, id]);
   n.test(id);
   await n.work();
   assert.match(sent[0], /^two:/);
@@ -390,6 +577,9 @@ test("真实入库分析排除首次订阅，同一版本重复分析不重复�
   await store.rank.run(1);
   assert.equal(store.notify.view().logs.length, 0);
   store.save(feed("new"), "one", 30, id);
+  store.rank.grade(2, "重要");
+  assert.equal(store.notify.view().logs.length, 0);
+  store.rank.grade(2, null);
   await store.rank.run(2);
   await store.rank.run(2);
   assert.equal(store.notify.view().logs.length, 1);

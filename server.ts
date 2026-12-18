@@ -64,6 +64,9 @@ app.get<{ Querystring: Record<string, string> }>(
 const running = new Map<string, ReturnType<typeof assistant>>();
 app.get("/api/sessions", () => db.manage.sessions());
 app.get("/api/notifications", () => db.notify.view());
+app.get<{ Querystring: { groupId: string } }>("/api/briefings", (req) =>
+  db.notify.groups.history(Number(req.query.groupId)),
+);
 let supportsTools: boolean | null | undefined;
 type Input = {
   initialLimit?: number;
@@ -71,8 +74,11 @@ type Input = {
   changes: Partial<import("./management.ts").SourceEdit>;
   expected: import("./management.ts").SourceEdit;
   channelId?: number;
-  time: string;
-  daily: boolean;
+  field: "url" | "secret";
+  ruleId: number;
+  briefing: import("./briefings.ts").Briefing;
+  condition: string | null;
+  sources?: number[];
   level: string;
   clear?: boolean;
   session: string;
@@ -108,8 +114,32 @@ app.post<{ Body: Input; Params: { action: string } }>(
     if (typeof session !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(session))
       return res.code(400).send({ message: "会话无效" });
     try {
-      if (action === "reportTime") {
-        db.notify.setTime(req.body.time);
+      if (action === "channelField") {
+        res.header("Cache-Control", "no-store");
+        if (
+          req.headers.origin !== "http://" + req.headers.host ||
+          req.body.channelId === undefined
+        )
+          return res.code(403).send({ message: "请从本机通知设置打开" });
+        return {
+          value: db.notify.channelField(req.body.channelId, req.body.field),
+        };
+      }
+      if (action === "saveBriefing" || action === "removeBriefing") {
+        if (action === "removeBriefing") db.notify.groups.remove(id);
+        else db.notify.groups.save(req.body.briefing);
+        return db.notify.view();
+      }
+      if (action === "addAlert") {
+        db.manage.addAlert(
+          req.body.sources ?? req.body.source,
+          req.body.channelId,
+          req.body.condition,
+        );
+        return db.notify.view();
+      }
+      if (action === "editAlert") {
+        db.manage.editAlert(req.body.ruleId, req.body.condition);
         return db.notify.view();
       }
       if (action === "notifications") {
@@ -146,7 +176,9 @@ app.post<{ Body: Input; Params: { action: string } }>(
       if (action === "decide") {
         if (typeof value !== "boolean") throw Error("确认状态无效");
         db.manage.decide(req.body.token, session, value, req.body.phrase);
-        return { ok: true };
+        return session === "page"
+          ? { ok: true }
+          : { ok: true, actions: db.manage.history(session).actions };
       }
       if (action === "steer") {
         const agent = running.get(session);
@@ -389,7 +421,12 @@ function deliver() {
 }
 deliver();
 setInterval(deliver, 5000);
-if (configured)
+if (configured) {
+  setInterval(
+    () =>
+      void db.alerts.work().catch(() => console.warn("自定义通知判断未完成")),
+    5000,
+  );
   setInterval(
     () =>
       void db.rank
@@ -397,3 +434,4 @@ if (configured)
         .catch(() => console.warn("自动分析未完成，请查看情报状态")),
     5000,
   );
+}

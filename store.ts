@@ -1,6 +1,7 @@
 import { management } from "./management.ts";
 import { ranking } from "./ranking.ts";
 import { notifications } from "./notifications.ts";
+import { alerts } from "./alerts.ts";
 import { DatabaseSync } from "node:sqlite";
 import { collect, type Rule, checkRule } from "./feed.ts";
 export type Source = Rule & {
@@ -34,6 +35,7 @@ export function openStore(
   path: string,
   fetchFeed = collect,
   analyze?: Parameters<typeof ranking>[1],
+  evaluate?: Parameters<typeof alerts>[2],
 ) {
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA journal_mode=WAL;
@@ -71,9 +73,14 @@ export function openStore(
     (feed, s, baseline) => save(feed, s.url, s.minutes, s.id, s, "", baseline),
     fetchFeed,
     (scope, pref) => rank.preference(scope, pref),
+    (id) => notify.groups.detach("sources", id),
   );
   const rank = ranking(db, analyze);
-  db.exec(`CREATE TABLE IF NOT EXISTS skipped_items(source INTEGER,uid TEXT,PRIMARY KEY(source,uid)) WITHOUT ROWID;
+  const notify = notifications(db);
+  const conditions = alerts(db, rank, evaluate);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS forget_briefing_entries AFTER DELETE ON articles BEGIN
+    DELETE FROM briefing_entries WHERE article=old.id; END;
+    CREATE TABLE IF NOT EXISTS skipped_items(source INTEGER,uid TEXT,PRIMARY KEY(source,uid)) WITHOUT ROWID;
     CREATE TRIGGER IF NOT EXISTS forget_skipped AFTER DELETE ON sources BEGIN
     DELETE FROM skipped_items WHERE source=old.id; END;`);
   const articles = rank.list;
@@ -166,9 +173,15 @@ export function openStore(
               Number(old.id),
               item.address,
               rule.mode === "region",
-              true,
+              !baseline,
               true,
             );
+            if (!baseline)
+              conditions.track(Number(old.id), {
+                title: String(old.title),
+                summary: String(old.summary),
+                address: String(old.address),
+              });
           }
           continue;
         }
@@ -182,13 +195,16 @@ export function openStore(
           id && !baseline ? 0 : 1,
           now,
         );
-        if (inserted.changes)
+        if (inserted.changes) {
           rank.track(
             Number(inserted.lastInsertRowid),
             item.address,
             rule.mode === "region",
             !!id && !baseline,
           );
+          if (id && !baseline)
+            conditions.track(Number(inserted.lastInsertRowid), null);
+        }
       }
       db.prepare(
         "UPDATE sources SET failures=0,attempted=?,cursor=?,checked=?,next=?,error='' WHERE id=?",
@@ -243,7 +259,8 @@ export function openStore(
   return {
     manage,
     rank,
-    notify: notifications(db),
+    notify,
+    alerts: conditions,
     sources,
     articles,
     save,

@@ -311,14 +311,12 @@ section {
 .hookStatus b,
 .hookHead small,
 .hookHead small span,
-.hookActions,
-.hookTime {
+.hookActions {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.hookBar,
-.hookTime {
+.hookBar {
   justify-content: space-between;
   margin: 22px 0;
 }
@@ -371,16 +369,14 @@ section {
   background: #def3f0;
   flex: none;
 }
-.hookHead button,
-.hookTime button {
+.hookHead button {
   margin-left: auto;
   flex: none;
   color: #087970;
   border: 1px solid #badbd6;
   background: #f2fbf9;
 }
-.hookHead button:hover,
-.hookTime button:hover {
+.hookHead button:hover {
   background: #ddf2ee;
 }
 .bulletins svg {
@@ -401,10 +397,6 @@ section {
 }
 .hookRules div {
   flex: 1;
-}
-.hookRules div + div {
-  border-left: 1px solid #dce5ec;
-  padding-left: 22px;
 }
 .hookRules b {
   color: #21394f;
@@ -431,23 +423,50 @@ section {
 .hookActions button:last-child:hover {
   background: #fff1ef;
 }
-form.hookTime {
-  width: 100%;
-  background: #f6f9fb;
-  padding: 12px 18px;
-  border-radius: 12px;
-  flex-wrap: wrap;
+.hookField {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  margin: 16px 0;
 }
-.hookTime label {
+.hookEdit .hookField label {
   margin: 0;
-  flex-wrap: wrap;
 }
-.hookTime input {
-  width: auto;
+.hookField small {
+  grid-column: 2;
+  color: #087970;
 }
-.hookEdit form button {
-  display: inline-flex;
-  margin-right: 8px;
+.hookInput,
+.conditionHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hookInput input {
+  min-width: 0;
+  flex: 1;
+}
+.hookInput button,
+.conditionHead button {
+  color: #087970;
+  flex: none;
+  padding: 7px 8px;
+  gap: 5px;
+}
+.conditionHead {
+  justify-content: space-between;
+}
+.customAlert textarea {
+  resize: vertical;
+  line-height: 1.7;
+  font-size: 14px;
+}
+.customAlert footer {
+  justify-content: space-between;
+}
+.customAlert footer button {
+  padding: 7px 12px;
 }
 .hookEdit label input:not([type="checkbox"]),
 .hookEdit select {
@@ -455,6 +474,19 @@ form.hookTime {
   min-width: 160px;
 }
 @media (max-width: 680px) {
+  .hookField {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .hookField small {
+    grid-column: 1;
+  }
+  .hookInput button {
+    padding: 7px 4px;
+  }
+  .hookInput svg {
+    display: none;
+  }
   .hookHead {
     padding: 15px;
     gap: 9px;
@@ -467,10 +499,6 @@ form.hookTime {
     flex-direction: column;
     margin: 0 12px;
     padding: 12px;
-  }
-  .hookRules div + div {
-    border: 0;
-    padding: 0;
   }
   .hookActions {
     gap: 2px;
@@ -502,9 +530,212 @@ form.hookTime {
   justify-content: flex-start;
   flex-wrap: wrap;
 }
-.noticeCard input[name="url"] {
+.briefTabs,
+.briefOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.briefTabs button {
+  border: 1px solid #d6e0e8;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.briefTabs button[aria-pressed="true"] {
+  background: #e2f3f0;
+  border-color: #8ac8bf;
+}
+.briefInfo dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 18px;
+  margin: 8px 0;
+}
+.briefInfo dt {
+  color: #576e83;
+}
+.briefInfo dd {
+  margin: 0;
+}
+.briefInfo > button {
+  color: #b53115;
+  margin-top: 10px;
+}
+.briefEditor fieldset,
+.sourceField {
+  min-width: 0;
+  margin: 16px 0;
+  padding: 10px 14px;
+  border: 1px solid #dce7eb;
+  border-radius: 10px;
+}
+.briefEditor legend,
+.sourceField legend {
+  color: #087970;
+  padding: 0 6px;
+}
+.briefOptions {
+  max-height: 225px;
+  overflow: auto;
+}
+.briefEditor .briefOptions label {
+  margin: 0;
+  gap: 7px;
+  padding: 5px 10px;
+  background: #f5f8fa;
+  border-radius: 7px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  cursor: pointer;
+}
+.briefOptions input {
+  flex: none;
+}
+.briefEditor small {
+  display: block;
+  margin-top: 6px;
+}
+.sourceField .pickerOpen {
+  float: none;
+  width: 100%;
+  color: #087970;
+  background: #f5f8fa;
+  white-space: nowrap;
+}
+.pickerOpen span {
+  color: #536b80;
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sourcePicker {
+  width: min(620px, 94vw);
+  height: min(620px, 88dvh);
+  max-width: none;
+  padding: 20px;
+  color: #18314a;
+  border: 1px solid #d6e0e8;
+  border-radius: 16px;
+  box-shadow: 0 18px 64px #18314a22;
+}
+.sourcePicker[open] {
+  display: flex;
+  flex-direction: column;
+}
+.sourcePicker::backdrop {
+  background: #11283e55;
+}
+.pickerTop,
+.pickerFilters,
+.pickerFilters div,
+.pickerTools,
+.pickerFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pickerTop span,
+.pickerTools button {
+  color: #087970;
+  font-size: 14px;
+}
+.pickerFilters {
+  margin-top: 15px;
+}
+.pickerFilters div {
+  position: relative;
   flex: 1;
   min-width: 0;
+}
+.pickerFilters svg {
+  position: absolute;
+  left: 10px;
+  color: #536b80;
+}
+.pickerFilters input {
+  padding-left: 34px;
+  min-width: 0;
+}
+.pickerFilters select {
+  width: 33%;
+}
+.sourcePicker label {
+  margin: 0;
+  flex-wrap: nowrap;
+  cursor: pointer;
+  font-size: 14px;
+  gap: 8px;
+}
+.sourcePicker input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+}
+.pickerTools {
+  padding: 5px 0;
+}
+.pickerTools button {
+  padding: 7px 3px;
+}
+.pickerRows {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid #e1e9ee;
+}
+.pickerRows label {
+  padding: 10px 8px;
+  border-bottom: 1px solid #eef2f6;
+  overflow-wrap: anywhere;
+}
+.pickerRows label:hover {
+  background: #f5f8fa;
+}
+.pickerRows label:has(:checked) {
+  background: #eef9f7;
+}
+.pickerRows small {
+  margin: 0 0 0 auto;
+  max-width: 33%;
+  flex: none;
+}
+.pickerRows em {
+  font-size: 12px;
+  font-style: normal;
+  margin-left: 6px;
+  color: #996021;
+}
+.pickerFoot {
+  justify-content: flex-end;
+  padding-top: 14px;
+}
+.pickerFoot .primary {
+  width: auto;
+  margin-top: 0;
+}
+@media (max-width: 500px) {
+  .sourcePicker {
+    padding: 14px;
+    font-size: 14px;
+  }
+  .pickerFilters {
+    display: grid;
+    grid-template-columns: 100%;
+  }
+  .pickerFilters select {
+    width: 100%;
+    max-width: none;
+  }
+}
+.customAlert .sourceField {
+  margin: 8px 0;
+  white-space: normal;
+}
+.sourcePicker input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #087970;
 }
 .noticeCard summary {
   cursor: pointer;
@@ -862,6 +1093,16 @@ form button:first-child {
 form .primary {
   margin-top: 20px;
   width: 100%;
+}
+.hookStatus.customAlert {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.customAlert b {
+  color: #087970;
 }
 [role="alert"] {
   color: #b53115;

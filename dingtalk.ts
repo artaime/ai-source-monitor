@@ -25,6 +25,7 @@ type Notice = {
   kind: string;
   item?: Entry;
   items?: Entry[];
+  groupName?: string;
   missing?: string[];
   stop?: number;
 };
@@ -35,7 +36,9 @@ export function dingMessage(data: Notice, keyword: string) {
     data.kind === "测试"
       ? "测试通知"
       : data.kind === "简报"
-        ? "每日简报"
+        ? data.groupName
+          ? "每日简报 · " + data.groupName
+          : "每日简报"
         : data.item?.level + "提醒",
   ]
     .filter(Boolean)

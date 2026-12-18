@@ -1,14 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useImperativeHandle, useState, type Ref } from "react";
+import { SourceField, type SourceOption } from "./SourcePicker.tsx";
+import { BriefingEditor, newBriefing } from "./BriefingEditor.tsx";
+import type { Briefing } from "./briefings.ts";
+import type { ViewRequest } from "./workspaceTools.ts";
 import {
   Plus,
   Send,
   Radio,
-  Clock3,
   ShieldCheck,
   Trash2,
   Pencil,
   History,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  Copy,
 } from "lucide-react";
 import type { notifications } from "./notifications.ts";
 import { deliveryStats, timing } from "./deliveryTiming.ts";
@@ -50,19 +56,364 @@ const stamp = (ms: number) =>
     minute: "2-digit",
     hour12: false,
   });
-export function Notifications({
-  post,
+function ChannelField({
+  field,
+  saved,
+  read,
+  required,
 }: {
-  post: (action: string, body: object) => Promise<Data>;
+  field: "url" | "secret";
+  saved: boolean;
+  read: () => Promise<string>;
+  required?: boolean;
+}) {
+  const label = field === "url" ? "接收地址" : "加签密钥";
+  const [draft, change] = useState<string>();
+  const [shown, show] = useState<string>();
+  const [message, tell] = useState("");
+  const [loading, wait] = useState(false);
+  const visible = shown !== undefined;
+  const value = draft ?? shown ?? "";
+  async function useValue(copy: boolean) {
+    tell("");
+    if (!copy && visible) return show(undefined);
+    wait(true);
+    try {
+      const text = value || (saved ? await read() : "");
+      if (copy) {
+        await navigator.clipboard.writeText(text);
+        tell(label + "已复制");
+      } else show(text);
+    } catch {
+      tell(copy ? "复制失败，请显示后手动复制" : "读取失败，请刷新后重试");
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <div className="hookField">
+      <label htmlFor={"hook-" + field}>{label}</label>
+      <div className="hookInput">
+        <input
+          id={"hook-" + field}
+          type={visible ? "text" : "password"}
+          autoComplete="new-password"
+          name={draft === undefined ? undefined : field}
+          required={required}
+          readOnly={loading}
+          value={value}
+          onChange={(e) => {
+            change(e.target.value || undefined);
+            if (visible) show("");
+            tell("");
+          }}
+          placeholder={
+            saved
+              ? "已保存，留空保留原值"
+              : field === "url"
+                ? "https://oapi.dingtalk.com/robot/send?access_token=…"
+                : "SEC…（可选）"
+          }
+        />
+        <button
+          type="button"
+          aria-label={(visible ? "隐藏" : "显示") + label}
+          disabled={loading}
+          onClick={() => useValue(false)}
+        >
+          {visible ? <EyeOff /> : <Eye />}
+          {visible ? "隐藏" : "显示"}
+        </button>
+        <button
+          type="button"
+          aria-label={"复制" + label}
+          disabled={loading || (!value && !saved)}
+          onClick={() => useValue(true)}
+        >
+          <Copy />
+          复制
+        </button>
+      </div>
+      {message && <small role="status">{message}</small>}
+    </div>
+  );
+}
+
+function AddCondition({
+  channel,
+  sources,
+  busy,
+  request,
+  save,
+}: {
+  channel: Data["channels"][number];
+  sources: SourceOption[];
+  busy: boolean;
+  request?: ViewRequest;
+  save: (sources: number[], condition: string) => Promise<boolean>;
+}) {
+  const [ids, select] = useState<number[] | null>(null),
+    [condition, type] = useState("");
+  const available = sources.filter(
+    (s) => !channel.alerts.some((a) => a.source === s.id),
+  );
+  function open(initial: number[] = []) {
+    select(initial);
+    type("");
+  }
+  useEffect(() => {
+    if (request)
+      open(request.sources ?? (request.source ? [request.source] : []));
+  }, [request]);
+  return (
+    <div className="hookStatus customAlert">
+      {ids === null ? (
+        <div className="conditionHead">
+          <button disabled={busy} onClick={() => open()}>
+            <Plus />
+            新增 AI 自定义通知
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="conditionHead">
+            <b>新增 AI 自定义通知</b>
+            <button disabled={busy} onClick={() => select(null)}>
+              取消新增
+            </button>
+          </div>
+          {available.length ? (
+            <SourceField sources={available} value={ids} onChange={select} />
+          ) : (
+            <small>
+              {sources.length
+                ? "所有来源均已配置，请编辑已有条件"
+                : "请先添加消息源"}
+            </small>
+          )}
+          {available.length > 0 && available.length < sources.length && (
+            <small>已隐藏此群中已有通知条件的消息源。</small>
+          )}
+          <textarea
+            aria-label="通知条件"
+            rows={4}
+            maxLength={1500}
+            value={condition}
+            onChange={(e) => type(e.target.value)}
+            placeholder="例如，只通知正式发布的新版本，排除预发布和草稿。"
+          />
+          <small>
+            所选来源共用这条条件，保存后可分别编辑。AI
+            独立判断后续新增和修订，不受自动分析开关和上限影响。
+          </small>
+          <footer>
+            <small>{condition.length} / 1500</small>
+            <button
+              className="primary"
+              disabled={
+                busy ||
+                !ids.length ||
+                ids.some((id) => !available.some((s) => s.id === id)) ||
+                !condition.trim()
+              }
+              onClick={async () => {
+                if (await save(ids, condition)) select(null);
+              }}
+            >
+              保存条件{ids.length > 1 && "（" + ids.length + " 个来源）"}
+            </button>
+          </footer>
+        </>
+      )}
+    </div>
+  );
+}
+type Rule = Data["channels"][number]["alerts"][number];
+function AlertCondition({
+  rule,
+  name,
+  request,
+  busy,
+  save,
+}: {
+  rule: Rule;
+  name: string;
+  request?: ViewRequest;
+  busy: boolean;
+  save: (ruleId: number, condition: string | null) => Promise<boolean>;
+}) {
+  const [draft, edit] = useState<{ ruleId: number; condition: string }>();
+  function start() {
+    edit({ ruleId: rule.ruleId, condition: rule.condition });
+  }
+  useEffect(() => {
+    if (request) start();
+  }, [request]);
+  async function commit(condition: string | null) {
+    if (draft && (await save(draft.ruleId, condition))) edit(undefined);
+  }
+  return (
+    <div className="hookStatus customAlert">
+      <div className="conditionHead">
+        <b>AI 自定义通知 · {name}</b>
+        {draft ? (
+          <button disabled={busy} onClick={() => edit(undefined)}>
+            取消编辑
+          </button>
+        ) : (
+          <button disabled={busy} onClick={start}>
+            <Pencil />
+            编辑条件
+          </button>
+        )}
+      </div>
+      {draft ? (
+        <>
+          <textarea
+            autoFocus
+            aria-label="通知条件"
+            rows={5}
+            maxLength={1500}
+            value={draft.condition}
+            disabled={busy}
+            onChange={(e) => edit({ ...draft, condition: e.target.value })}
+          />
+          {draft.ruleId !== rule.ruleId ? (
+            <small role="alert">条件已变化，请取消后重新编辑。</small>
+          ) : (
+            <small>
+              保存后只判断后续新增和修订内容，旧条件待处理和待发送的任务将取消。
+            </small>
+          )}
+          <footer>
+            <button
+              className="danger"
+              disabled={busy || draft.ruleId !== rule.ruleId}
+              onClick={() => {
+                if (
+                  confirm(
+                    "关闭「" +
+                      name +
+                      "」在此群的自定义通知？将取消待处理和待发送任务，恢复按群的即时提醒级别推送。",
+                  )
+                )
+                  void commit(null);
+              }}
+            >
+              关闭此条件
+            </button>
+            <button
+              className="primary"
+              disabled={
+                busy ||
+                draft.ruleId !== rule.ruleId ||
+                !draft.condition.trim() ||
+                draft.condition.trim() === rule.condition
+              }
+              onClick={() => commit(draft.condition)}
+            >
+              保存条件
+            </button>
+          </footer>
+        </>
+      ) : (
+        <>
+          <div>{rule.condition}</div>
+          <small>
+            该来源按此条件即时推送
+            {rule.pending > 0 && ` · ${rule.pending} 条待判断`}
+            {rule.failed > 0 && ` · ${rule.failed} 条判断失败`}
+          </small>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function Notifications({
+  ref,
+  onChange,
+  request,
+  post,
+  sources,
+  revision,
+}: {
+  ref?: Ref<{ tab: string; filter: number; editing: number | null }>;
+  request?: ViewRequest;
+  onChange: () => void;
+  post: <T = Data>(action: string, body: object) => Promise<T>;
+  sources: SourceOption[];
+  revision: number;
 }) {
   const [data, set] = useState<Data>(),
     [editing, edit] = useState<number | null>(null),
+    [draft, change] = useState<Briefing>(),
+    [groupId, showGroup] = useState(0),
+    [history, setHistory] = useState<{
+      id: number;
+      rows: ReturnType<ReturnType<typeof notifications>["groups"]["history"]>;
+    }>(),
     [filter, filterBy] = useState(0),
     [testing, test] = useState(0),
     [tab, choose] = useState("每日简报"),
     [message, tell] = useState(""),
     [pending, lock] = useState("");
   const busy = !!pending;
+  const group = groupId
+    ? data?.groups.find((g) => g.id === groupId)
+    : data?.groups[0];
+  const activeId = group?.id;
+  const reports = history?.id === activeId ? history?.rows : undefined;
+  useImperativeHandle(ref, () => ({ tab, filter, editing, groupId: activeId }));
+  useEffect(() => {
+    if (!activeId || tab !== "每日简报") return;
+    let live = true;
+    fetch("/api/briefings?groupId=" + activeId)
+      .then((r) => {
+        if (!r.ok) throw Error();
+        return r.json();
+      })
+      .then((rows) => {
+        if (live) setHistory({ id: activeId, rows });
+      })
+      .catch(() => {
+        if (live) tell("简报读取失败");
+      });
+    return () => {
+      live = false;
+    };
+  }, [activeId, tab, data]);
+  const [openEditor, requestEditor] = useState(false);
+  useEffect(() => {
+    if (!openEditor || !data) return;
+    const target = groupId ? group : newBriefing();
+    if (target) change(target);
+    else tell("该分组已删除");
+    requestEditor(false);
+  }, [openEditor, data, groupId, group]);
+  useEffect(() => {
+    if (!request) return;
+    const adding = request.page === "新增通知",
+      editingChannel = request.page === "编辑通知";
+    change(undefined);
+    showGroup(request.groupId ?? 0);
+    const editor =
+      request.page === "新建简报分组" || request.page === "编辑简报分组";
+    requestEditor(editor);
+    choose(
+      editor
+        ? "每日简报"
+        : adding ||
+            editingChannel ||
+            request.page === "编辑通知条件" ||
+            request.page === "新增通知条件"
+          ? "通知设置"
+          : request.page,
+    );
+    edit(adding ? 0 : editingChannel ? (request.channelId ?? null) : null);
+    filterBy(request.channelId ?? 0);
+    tell("");
+  }, [request]);
   useEffect(() => {
     let live = true;
     async function load() {
@@ -81,30 +432,72 @@ export function Notifications({
       live = false;
       clearInterval(timer);
     };
-  }, []);
-  async function act(action: string, body: object) {
+  }, [revision]);
+  async function act(action: string, body: Record<string, unknown>) {
     lock(action);
     tell("");
     try {
-      set(await post(action, body));
+      const next = await post(action, body);
+      set(next);
+      if (action === "saveBriefing" || action === "removeBriefing") {
+        const saved =
+          action === "saveBriefing"
+            ? next.groups.find((g) => g.name === draft?.name.trim())
+            : undefined;
+        showGroup(saved?.id ?? 0);
+        change(undefined);
+        tell(saved ? "简报分组已保存" : "简报分组已删除");
+        onChange();
+        return true;
+      }
       if (action === "notifications") {
+        if (draft && editing === 0) {
+          const added = next.channels.find(
+            (c) => c.name === String(body.name).trim(),
+          );
+          if (added)
+            change({ ...draft, channels: [...draft.channels, added.id] });
+        }
         edit(null);
+        onChange();
+      }
+      if (action === "editAlert" || action === "addAlert") {
+        tell(
+          action === "addAlert" && Array.isArray(body.sources)
+            ? "已为 " +
+                body.sources.length +
+                " 个消息源保存通知条件，后续新增和修订将按条件判断"
+            : body.condition === null
+              ? "已关闭此条件，恢复按群的即时提醒级别推送"
+              : "通知条件已保存，后续新增和修订将按新条件判断",
+        );
+        onChange();
+        return true;
       }
       tell(
-        action === "notifications" || action === "reportTime"
+        action === "notifications"
           ? "通知设置已保存"
           : action === "testHook"
             ? ""
             : "请查看投递记录",
       );
       if (action === "retryHook") choose("投递记录");
+      return true;
     } catch (e) {
       tell((e as Error).message);
+      return false;
     } finally {
       lock("");
     }
   }
   const selected = data?.channels.find((c) => c.id === editing);
+  async function readField(field: "url" | "secret") {
+    const response = await post<{ value: string }>("channelField", {
+      channelId: editing,
+      field,
+    });
+    return response.value;
+  }
   const logs =
     data?.logs.filter((l) => !filter || l.channelId === filter) ?? [];
   const stats = deliveryStats(logs);
@@ -121,6 +514,7 @@ export function Notifications({
               if (t !== tab) {
                 edit(null);
                 filterBy(0);
+                change(undefined);
               }
               tell("");
             }}
@@ -130,40 +524,144 @@ export function Notifications({
         ))}
       </nav>
       {message && <p role="status">{message}</p>}
-      {data && tab === "每日简报" && (
-        <>
-          <p>
-            北京时间 {data.time}{" "}
-            汇总新增的重要和精选消息，已即时提醒的内容只列索引。
-          </p>
-          {!data.reports.length && (
-            <div className="noticeCard">
-              暂无简报。首次订阅的历史内容不纳入简报。请在「消息源 → 自动分析与额度」开启自动分析，或手动分析新增消息。
+      {data &&
+        tab === "每日简报" &&
+        editing === null &&
+        (draft ? (
+          <BriefingEditor
+            draft={draft}
+            change={change}
+            busy={busy}
+            channels={data.channels}
+            sources={sources}
+            addChannel={() => {
+              tell("");
+              edit(0);
+            }}
+            save={() => void act("saveBriefing", { briefing: draft })}
+          />
+        ) : (
+          <>
+            <div className="hookBar">
+              <h3>
+                简报分组 <small>{data.groups.length}</small>
+              </h3>
+              <button
+                className="primary"
+                onClick={() => {
+                  tell("");
+                  change(newBriefing());
+                }}
+              >
+                <Plus />
+                新建简报分组
+              </button>
             </div>
-          )}
-          {data.reports.map((r, i) => (
-            <details className="noticeCard" key={r.stop} open={i === 0}>
-              <summary>
-                {stamp(r.start)} 至 {stamp(r.stop)} · {r.items.length} 条
-              </summary>
-              {!!r.missing.length && <p>未成功检查 · {r.missing.join("、")}</p>}
-              {r.items.map((a, j) => (
-                <details key={j}>
-                  <summary>
-                    <b>{a.indexedOnly ? "已提醒" : a.level}</b>　{a.title}
-                  </summary>
-                  <p>{a.summary}</p>
-                  <p>{a.reason}</p>
-                  <blockquote>{a.evidence}</blockquote>
-                  <a href={a.address} target="_blank" rel="noreferrer">
-                    阅读原文 ↗
-                  </a>
-                </details>
+            <div className="briefTabs">
+              {data.groups.map((g) => (
+                <button
+                  key={g.id}
+                  aria-pressed={g.id === activeId}
+                  onClick={() => {
+                    showGroup(g.id);
+                    tell("");
+                  }}
+                >
+                  {g.name}
+                  {!g.enabled && " · 已暂停"}
+                </button>
               ))}
-            </details>
-          ))}
-        </>
-      )}
+            </div>
+            {group ? (
+              <div className="noticeCard briefInfo">
+                <div className="conditionHead">
+                  <b>
+                    {group.name} ·{" "}
+                    {group.enabled ? group.time + " 推送" : "已暂停"}
+                  </b>
+                  <button
+                    onClick={() => {
+                      change(group);
+                      tell("");
+                    }}
+                  >
+                    <Pencil />
+                    编辑分组
+                  </button>
+                </div>
+                <dl>
+                  <dt>消息源</dt>
+                  <dd>
+                    {sources
+                      .filter((s) => group.sources.includes(s.id))
+                      .map((s) => s.name)
+                      .join("、") || "请重新选择消息源"}
+                  </dd>
+                  <dt>消息等级</dt>
+                  <dd>{group.levels.join("、")}</dd>
+                  <dt>通知地址</dt>
+                  <dd>
+                    {data.channels
+                      .filter((c) => group.channels.includes(c.id))
+                      .map((c) => c.name)
+                      .join("、") || "请重新选择渠道"}
+                  </dd>
+                </dl>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      confirm(
+                        "删除「" +
+                          group.name +
+                          "」及该组历史简报，取消待投递任务？消息源和通知渠道将保留。",
+                      )
+                    )
+                      void act("removeBriefing", { id: group.id });
+                  }}
+                >
+                  <Trash2 />
+                  删除分组
+                </button>
+              </div>
+            ) : data.groups.length ? (
+              <p>该分组已删除，请选择其他分组。</p>
+            ) : (
+              <div className="noticeCard">
+                还没有简报分组。点击「新建简报分组」，选择消息源、消息等级、推送时间和通知渠道。
+              </div>
+            )}
+            {reports?.length === 0 && (
+              <div className="noticeCard">
+                暂无简报。首次订阅的历史内容不纳入简报，未匹配到消息时不推送。
+              </div>
+            )}
+            {reports?.map((r, i) => (
+              <details className="noticeCard" key={r.stop} open={i === 0}>
+                <summary>
+                  {stamp(r.start)} 至 {stamp(r.stop)} · {r.items.length} 条
+                </summary>
+                {!!r.missing.length && (
+                  <p>未成功检查 · {r.missing.join("、")}</p>
+                )}
+                {r.items.map((a, j) => (
+                  <details key={j}>
+                    <summary>
+                      <b>{a.indexedOnly ? "已提醒" : a.level}</b>　{a.title}
+                    </summary>
+                    {"source" in a && <small>{a.source}</small>}
+                    <p>{a.summary}</p>
+                    {a.reason && <p>{a.reason}</p>}
+                    {a.evidence && <blockquote>{a.evidence}</blockquote>}
+                    <a href={a.address} target="_blank" rel="noreferrer">
+                      阅读原文 ↗
+                    </a>
+                  </details>
+                ))}
+              </details>
+            ))}
+          </>
+        ))}
       {data && tab === "通知设置" && editing === null && (
         <>
           <div className="hookBar">
@@ -184,7 +682,8 @@ export function Notifications({
           </div>
           {!data.channels.length && (
             <p>
-              还没有通知渠道。添加钉钉群机器人后，可接收重要提醒和每日简报。
+              还没有通知渠道。添加钉钉群机器人后，可接收即时提醒和 AI
+              自定义通知。
             </p>
           )}
           {data.channels.map((c) => {
@@ -236,11 +735,44 @@ export function Notifications({
                           : "关闭"}
                     </b>
                   </div>
-                  <div>
-                    <Clock3 />
-                    每日简报 <b>{c.daily ? data.time + " 推送" : "关闭"}</b>
-                  </div>
                 </div>
+                {c.ding && (
+                  <AddCondition
+                    channel={c}
+                    sources={sources}
+                    busy={busy}
+                    request={
+                      request?.page === "新增通知条件" &&
+                      request.channelId === c.id
+                        ? request
+                        : undefined
+                    }
+                    save={(sources, condition) =>
+                      act("addAlert", { channelId: c.id, sources, condition })
+                    }
+                  />
+                )}
+                {c.alerts?.map((rule) => (
+                  <AlertCondition
+                    key={rule.source}
+                    rule={rule}
+                    name={
+                      sources.find((s) => s.id === rule.source)?.name ??
+                      "#" + rule.source
+                    }
+                    request={
+                      request?.page === "编辑通知条件" &&
+                      request.channelId === c.id &&
+                      request.source === rule.source
+                        ? request
+                        : undefined
+                    }
+                    busy={busy}
+                    save={(ruleId, condition) =>
+                      act("editAlert", { ruleId, condition })
+                    }
+                  />
+                ))}
                 <div role="status" className="hookStatus">
                   {sending ? (
                     "正在发送测试消息…"
@@ -296,15 +828,15 @@ export function Notifications({
                     onClick={() => {
                       if (
                         confirm(
-                          "移除「" + c.name + "」并取消该渠道待投递的任务？",
+                          "移除「" +
+                            c.name +
+                            "」并解除简报分组关联、取消该渠道待投递的任务？",
                         )
                       )
                         void act("notifications", {
                           channelId: c.id,
                           clear: true,
-                          time: data.time,
                           level: c.level,
-                          daily: c.daily,
                         });
                     }}
                   >
@@ -315,38 +847,33 @@ export function Notifications({
               </div>
             );
           })}
-          <form
-            key={data.time}
-            className="hookTime"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void act("reportTime", {
-                time: new FormData(e.currentTarget).get("time"),
-              });
-            }}
-          >
-            <label>
-              <Clock3 />
-              简报生成时间（北京时间）
-              <input
-                name="time"
-                required
-                type="time"
-                defaultValue={data.time}
-              />
-            </label>
-            <button disabled={busy}>保存时间</button>
-          </form>
         </>
       )}
-      {data && tab === "通知设置" && editing !== null && (
+      {data && editing !== null && (
         <div className="noticeCard hookEdit" key={editing}>
-          <h3>{selected ? "编辑通知设置" : "新增通知"}</h3>
+          <div className="heading">
+            <h3>{selected ? "编辑通知设置" : "新增通知"}</h3>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                edit(null);
+                tell("");
+              }}
+            >
+              取消编辑
+            </button>
+          </div>
           <p>
             {selected && !selected.ding
               ? "通用 Webhook"
               : "钉钉群机器人 · 请按群机器人的安全设置填写加签密钥或关键词。更换机器人时请重新填写密钥。"}
           </p>
+          {selected &&
+            (selected.alerts.length > 0 ||
+              data.groups.some((g) => g.channels.includes(selected.id))) && (
+              <p>更换接收地址将清除本渠道的自定义通知并解除简报分组关联。</p>
+            )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -359,8 +886,6 @@ export function Notifications({
                 unsigned: f.has("unsigned"),
                 keyword: f.get("keyword"),
                 level: f.get("level"),
-                daily: f.has("daily"),
-                time: data.time,
               });
             }}
           >
@@ -374,35 +899,19 @@ export function Notifications({
                 defaultValue={selected?.name}
               />
             </label>
-            <label>
-              接收地址
-              <input
-                type="password"
-                autoComplete="new-password"
-                name="url"
-                required={!selected}
-                placeholder={
-                  selected
-                    ? "留空保留已保存的地址"
-                    : "https://oapi.dingtalk.com/robot/send?access_token=…"
-                }
-              />
-            </label>
+            <ChannelField
+              field="url"
+              saved={!!selected}
+              required={!selected}
+              read={() => readField("url")}
+            />
             {(!selected || selected.ding) && (
               <>
-                <label>
-                  加签密钥
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    name="secret"
-                    placeholder={
-                      selected?.signed
-                        ? "已保存，留空保留原密钥"
-                        : "SEC…（可选）"
-                    }
-                  />
-                </label>
+                <ChannelField
+                  field="secret"
+                  saved={!!selected?.signed}
+                  read={() => readField("secret")}
+                />
                 {selected?.signed && (
                   <label>
                     <input name="unsigned" type="checkbox" />
@@ -422,32 +931,17 @@ export function Notifications({
             )}
             <label>
               即时提醒
-              <select name="level" defaultValue={selected?.level ?? "重要"}>
+              <select
+                name="level"
+                defaultValue={selected?.level ?? (draft ? "关闭" : "重要")}
+              >
                 <option>重要</option>
                 <option value="精选">重要和精选</option>
                 <option>关闭</option>
               </select>
             </label>
-            <label>
-              <input
-                type="checkbox"
-                name="daily"
-                defaultChecked={selected?.daily ?? true}
-              />
-              推送每日简报（北京时间 {data.time}）
-            </label>
             <button className="primary" disabled={busy}>
               保存通知设置
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                edit(null);
-                tell("");
-              }}
-            >
-              取消编辑
             </button>
           </form>
         </div>

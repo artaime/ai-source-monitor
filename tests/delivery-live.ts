@@ -53,10 +53,8 @@ try {
   });
   store.rank.setAutoAnalysis(id, true, null);
   await store.notify.configure({
-    time: "08:30",
     url: "https://1.1.1.1/mock",
     level: "重要",
-    daily: false,
   });
   await store.check(store.sources()[0]);
   await delay(5000);

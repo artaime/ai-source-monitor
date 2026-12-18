@@ -20,30 +20,30 @@ try {
     const click = (name: string) =>
       page.getByRole("button", { name }).first().click();
     await click("简报与通知");
+    await page.getByText(/还没有简报分组/).waitFor();
+    assert.equal(await page.getByText(/默认简报/).count(), 0);
     await click("通知设置");
-    await page.getByLabel("生成时间").fill("09:15");
-    await click("保存时间");
-    await page.getByText("通知设置已保存").waitFor();
-    await page.reload();
-    await click("简报与通知");
-    await click("通知设置");
-    assert.equal(await page.getByLabel("生成时间").inputValue(), "09:15");
+    assert.equal(await page.getByLabel("生成时间").count(), 0);
     await click("新增通知");
     await page.getByLabel("通知名称").fill("研发群");
-    await page.getByLabel("接收地址").fill("https://127.0.0.1/test");
+    await page
+      .getByLabel("接收地址", { exact: true })
+      .fill("https://127.0.0.1/test");
     await click("保存通知设置");
     await page.getByText(/请使用有效的公网/).waitFor();
     await page
-      .getByLabel("接收地址")
+      .getByLabel("接收地址", { exact: true })
       .fill("https://oapi.dingtalk.com/robot/send?access_token=mock");
-    await page.getByLabel("加签密钥").fill("SECmock");
+    await page.getByLabel("加签密钥", { exact: true }).fill("SECmock");
     await page.getByLabel("自定义关键词").fill("科技观察");
     await click("保存通知设置");
     await page.getByText("通知设置已保存").waitFor();
     await page.getByRole("heading", { name: "研发群" }).waitFor();
+    assert.equal(await page.locator(".hookCard").getByText(/简报/).count(), 0);
     const current = await (
       await page.request.get("http://127.0.0.1:4618/api/notifications")
     ).json();
+    assert.equal("daily" in current.channels[0], false);
     await page.route("**/api/testHook", (route) =>
       route.fulfill({
         json: {
@@ -84,11 +84,44 @@ try {
       await page.getByLabel("加签密钥", { exact: true }).inputValue(),
       "",
     );
-    await click("取消编辑");
+    let copied = "";
+    await page.exposeFunction("captureCopy", (text: string) => {
+      copied = text;
+    });
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: (
+            window as unknown as {
+              captureCopy: (text: string) => Promise<void>;
+            }
+          ).captureCopy,
+        },
+      });
+    });
+    for (const [field, expected] of [
+      ["接收地址", "https://oapi.dingtalk.com/robot/send?access_token=mock"],
+      ["加签密钥", "SECmock"],
+    ]) {
+      const input = page.getByLabel(field, { exact: true });
+      assert.equal(await input.inputValue(), "");
+      await click("复制" + field);
+      await page.getByText(field + "已复制").waitFor();
+      assert.equal(copied, expected);
+      assert.equal(await input.inputValue(), "");
+      const request = page.waitForResponse("**/api/channelField");
+      await click("显示" + field);
+      assert.equal((await request).headers()["cache-control"], "no-store");
+      await page.getByRole("button", { name: "隐藏" + field }).waitFor();
+      assert.equal(await input.inputValue(), expected);
+      await click("隐藏" + field);
+      assert.equal(await input.inputValue(), "");
+    }
+    await page.locator(".hookEdit .heading").getByText("取消编辑").click();
     await click("新增通知");
     await page.getByLabel("通知名称").fill("产品群");
     await page
-      .getByLabel("接收地址")
+      .getByLabel("接收地址", { exact: true })
       .fill("https://oapi.dingtalk.com/robot/send?access_token=mock2");
     await click("保存通知设置");
     await page.getByRole("heading", { name: "产品群" }).waitFor();
@@ -122,6 +155,137 @@ try {
     await page.locator("article").first().waitFor();
     assert.equal(await page.locator("article").count(), 5);
     console.log("articles", await page.locator("article").count());
+    await click("简报与通知");
+    await click("通知设置");
+    await click("新增 AI 自定义通知");
+    await click("选择消息源");
+    await click("全选当前结果");
+    await click("确认选择");
+    await page.getByLabel("通知条件").fill("只通知正式版本");
+    await click("保存条件");
+    await page.getByText("只通知正式版本", { exact: true }).waitFor();
+    await click("编辑条件");
+    page.once("dialog", (d) => d.accept());
+    await click("关闭此条件");
+    await page.getByText(/已关闭此条件/).waitFor();
+    await click("每日简报");
+    await click("新建简报分组");
+    await page.getByLabel("分组名称").fill("技术早报");
+    await page.getByLabel("每日推送时间").fill("10:45");
+    await click("选择消息源");
+    await page.locator(".pickerRows input").first().check();
+    await click("确认选择");
+    await page.getByLabel("未分级", { exact: true }).check();
+    await page.getByLabel("产品群", { exact: true }).check();
+    await click("新增通知地址");
+    assert.equal(
+      await page.locator('select[name="level"]').inputValue(),
+      "关闭",
+    );
+    assert.equal(await page.locator('input[name="daily"]').count(), 0);
+    await page.getByLabel("通知名称").fill("测试早报群");
+    await page
+      .getByLabel("接收地址", { exact: true })
+      .fill("https://oapi.dingtalk.com/robot/send?access_token=mock3");
+    await click("保存通知设置");
+    await page.getByLabel("分组名称").waitFor();
+    assert.ok(await page.getByLabel("测试早报群", { exact: true }).isChecked());
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(
+        await page
+          .locator(".briefEditor")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      );
+    }
+    await click("保存简报分组");
+    await page.getByText("技术早报 · 10:45 推送").waitFor();
+    await page.reload();
+    await click("简报与通知");
+    await page.getByText("技术早报 · 10:45 推送").waitFor();
+    await page.getByText(/产品群、测试早报群/).waitFor();
+    await click("编辑分组");
+    await page.getByLabel("启用每日简报").uncheck();
+    await click("保存简报分组");
+    await page
+      .locator(".briefInfo")
+      .getByText(/已暂停/)
+      .waitFor();
+    page.once("dialog", (d) => d.accept());
+    await click("删除分组");
+    await page.getByText("简报分组已删除").waitFor();
+    console.log("manual condition and briefing groups OK");
+    const large = await browser.newPage({
+      viewport: { width: 390, height: 800 },
+    });
+    large.setDefaultTimeout(6500);
+    await large.route("**/api/data?*", async (route) => {
+      const data = await (await route.fetch()).json();
+      data.sources = Array.from({ length: 120 }, (_, i) => ({
+        ...data.sources[0],
+        id: i + 1,
+        name: "示例来源 " + (i + 1),
+        category: i < 30 ? "科技" : "综合",
+        url: "https://example.org/" + i,
+      }));
+      await route.fulfill({ json: data });
+    });
+    await large.goto("http://127.0.0.1:4618");
+    const press = (name: string) =>
+      large.getByRole("button", { name }).first().click();
+    await press("简报与通知");
+    await press("新建简报分组");
+    await press("选择消息源");
+    const picker = large.getByRole("dialog", { name: "选择消息源" });
+    const filter = picker.getByLabel("筛选消息源分组");
+    await filter.selectOption({ label: "科技" });
+    await press("全选当前结果（30）");
+    await filter.selectOption({ label: "综合" });
+    const search = picker.getByLabel("搜索消息源");
+    await search.fill("示例来源 120");
+    await search.press("Enter");
+    await press("全选当前结果（1）");
+    await search.clear();
+    await filter.selectOption({ label: "全部分组" });
+    await picker.getByLabel("只看已选").check();
+    assert.equal(await picker.locator(".pickerRows input").count(), 31);
+    assert.ok(
+      await picker.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.scrollHeight <= el.clientHeight,
+      ),
+    );
+    await press("确认选择（31）");
+    await press("选择消息源");
+    await press("全选当前结果（120）");
+    await large.keyboard.press("Escape");
+    await large.getByText("消息源 · 已选 31").waitFor();
+    await press("通知设置");
+    await press("新增 AI 自定义通知");
+    await press("选择消息源");
+    await filter.selectOption({ label: "科技" });
+    await press("全选当前结果（30）");
+    await press("确认选择（30）");
+    await large.getByLabel("通知条件").fill("仅正式发布");
+    const testData = await (
+      await large.request.get("http://127.0.0.1:4618/api/notifications")
+    ).json();
+    let batch;
+    await large.route("**/api/addAlert", (route) => {
+      batch = route.request().postDataJSON();
+      return route.fulfill({ json: testData });
+    });
+    await press("保存条件（30 个来源）");
+    await large.getByText(/已为 30 个消息源/).waitFor();
+    assert.deepEqual(batch, {
+      channelId: testData.channels[0].id,
+      sources: Array.from({ length: 30 }, (_, i) => i + 1),
+      condition: "仅正式发布",
+    });
+    await large.close();
+    console.log("large source picker OK");
+    await click("情报中心");
     let finish!: () => void;
     const hold = new Promise<void>((resolve) => (finish = resolve));
     const requests = new Set<number>();

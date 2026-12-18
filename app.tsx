@@ -375,7 +375,12 @@ function App() {
           </button>
         </header>
         {page === "简报与通知" ? (
-          <Notifications post={post} />
+          <Notifications
+            onChange={() => refresh((v) => v + 1)}
+            post={post}
+            sources={sources}
+            revision={revision}
+          />
         ) : (
           <section>
             <div className="heading">
@@ -921,6 +926,7 @@ function App() {
             <h2>
               {
                 {
+                  alert: "自定义通知",
                   purge: "彻底删除",
                   remove: "移除订阅",
                   restore: "恢复订阅",

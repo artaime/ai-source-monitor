@@ -131,8 +131,13 @@ try {
       await route.fulfill({ json: { ok: true } });
     });
     const cards = page.locator("article");
+    let dialogs = 0;
+    const onDialog = async (dialog: import("playwright").Dialog) => {
+      dialogs++;
+      await dialog.accept();
+    };
+    page.on("dialog", onDialog);
     for (const index of [0, 1]) {
-      page.once("dialog", (d) => d.accept());
       const started = page.waitForRequest("**/api/analyze");
       await cards.nth(index).getByRole("button", { name: "AI 分析" }).click();
       await started;
@@ -143,6 +148,8 @@ try {
           .isDisabled(),
       );
     }
+    page.off("dialog", onDialog);
+    assert.equal(dialogs, 0);
     await cards.first().getByRole("button", { name: "有用" }).click();
     await cards.first().locator('[aria-pressed="true"]').waitFor();
     assert.equal(requests.size, 2);
@@ -172,7 +179,6 @@ try {
       0,
     );
     if (process.env.RADAR_TEST_AI === "1") {
-      page.once("dialog", (dialog) => dialog.accept());
       await click("AI 分析");
       await page
         .locator("article .insight")
@@ -187,14 +193,30 @@ try {
       await page.locator("article .insight").first().waitFor();
       console.log("AI classification, evidence and persistence OK");
     }
+    const grade = page.locator(".gradeTrigger").first();
+    await grade.click();
+    await page.locator(".gradeMenu").getByText("重要", { exact: true }).click();
+    await page
+      .getByLabel(/重要 · 手动设置/)
+      .first()
+      .waitFor();
+    await page.locator(".newsTabs").getByText("推荐").click();
+    await page
+      .getByLabel(/重要 · 手动设置/)
+      .first()
+      .waitFor();
+    await page.locator(".newsTabs").getByText("全部").click();
+    await grade.waitFor();
     await click("不感兴趣");
     await page
       .getByRole("button", { name: "不感兴趣", pressed: true })
       .first()
       .waitFor();
-    await page.getByLabel("推荐筛选").selectOption("不感兴趣");
+    await page.getByLabel("用户反馈").selectOption("-1");
+    await grade.waitFor();
     assert.equal(await page.locator("article").count(), 1);
-    await page.getByLabel("推荐筛选").selectOption("");
+    await page.getByLabel("用户反馈").selectOption("");
+    await grade.waitFor();
     await page
       .getByRole("button", { name: "收藏", exact: true })
       .first()
@@ -208,7 +230,31 @@ try {
     await click("收藏夹");
     await page.locator("article").first().waitFor();
     assert.equal(await page.locator("article").count(), 1);
+    await page.getByLabel(/重要 · 手动设置/).click();
+    await page.locator(".gradeMenu").getByText("精选", { exact: true }).click();
+    await page.getByLabel(/精选 · 手动设置/).click();
+    await page.getByText("恢复 AI 判断", { exact: true }).click();
+    await page.getByLabel(/设置消息级别，.* · (AI 判断|尚未分级)/).waitFor();
     await click("消息源");
+    await page.locator(".sourceLink").first().click();
+    await page.locator("article .headline").first().waitFor();
+    assert.equal(await page.locator("article").count(), 5);
+    await click("消息源");
+    await click("自动分析 · 关闭");
+    const auto = page.getByLabel("自动分析新增和修订");
+    assert.equal(await auto.isChecked(), false);
+    await auto.check();
+    await page.getByLabel("每日自动分析上限").fill("4");
+    await click("保存设置");
+    await page.getByText("自动分析 · 今日 0 / 4").waitFor();
+    await page.reload();
+    await click("消息源");
+    await click("自动分析 · 今日 0 / 4");
+    assert.ok(await auto.isChecked());
+    assert.equal(await page.getByLabel("每日自动分析上限").inputValue(), "4");
+    await auto.uncheck();
+    await click("保存设置");
+    await page.getByText("自动分析 · 关闭").waitFor();
     await click("编辑消息源");
     const editor = page.getByRole("dialog", { name: "编辑消息源" });
     assert.equal(
@@ -288,9 +334,9 @@ try {
     assert.ok((await page.locator("article").count()) > 0);
     await click("消息源");
     assert.equal(await page.locator(".sourceGroup").count(), 2);
-    await page.getByRole("button",{name:"分组展示",exact:true}).click();
+    await page.getByRole("button", { name: "分组展示", exact: true }).click();
     assert.equal(await page.locator(".sourceGroup").count(), 0);
-    await page.getByRole("button",{name:"分组展示",exact:true}).click();
+    await page.getByRole("button", { name: "分组展示", exact: true }).click();
     await page.getByLabel("按分组筛选").selectOption("开发工具");
     assert.equal(await page.locator("article").count(), 1);
     assert.match(await page.locator("article").innerText(), /静态列表/);

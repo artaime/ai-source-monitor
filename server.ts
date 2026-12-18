@@ -23,21 +23,30 @@ app.get<{ Querystring: Record<string, string> }>(
   "/api/data",
   ({ query: q }, res) => {
     const source = Number(q.source ?? 0),
+      article = Number(q.article ?? 0),
       limit = Number(q.limit ?? 500);
     if (
+      !Number.isSafeInteger(article) ||
+      article < 0 ||
       !Number.isSafeInteger(source) ||
       source < 0 ||
       !Number.isSafeInteger(limit) ||
       limit < 1 ||
       limit >= Number.MAX_SAFE_INTEGER ||
-      typeof (q.group ?? "") !== "string"
+      typeof (q.group ?? "") !== "string" ||
+      !["", "重要", "精选", "普通", "未分级"].includes(q.level ?? "") ||
+      !["", "1", "-1", "0"].includes(q.reaction ?? "")
     )
       return res.code(400).send({ message: "列表参数无效" });
     const articles = db.articles({
+      article,
       source,
       group: q.group,
       star: q.star === "1",
       unread: q.unread === "1",
+      recommended: q.recommended === "1",
+      level: q.level,
+      reaction: q.reaction,
       limit: limit + 1,
     });
     return {
@@ -58,6 +67,7 @@ app.get("/api/notifications", () => db.notify.view());
 let supportsTools: boolean | null | undefined;
 type Input = {
   initialLimit?: number;
+  cap: number | null;
   changes: Partial<import("./management.ts").SourceEdit>;
   expected: import("./management.ts").SourceEdit;
   channelId?: number;
@@ -74,7 +84,6 @@ type Input = {
   article: number;
   focus: string;
   must: string;
-  cap: number;
   feedback: number;
   title: string;
   summary: string;
@@ -155,12 +164,13 @@ app.post<{ Body: Input; Params: { action: string } }>(
       focus: String(req.body.focus ?? "").slice(0, 1500),
       must: String(req.body.must ?? "").slice(0, 500),
     };
-    if (["budget", "feedback", "analyze", "sample"].includes(action)) {
+    if (["budget", "feedback", "grade", "analyze", "sample"].includes(action)) {
       try {
         if (action === "budget") {
-          db.rank.budget(value, req.body.cap);
+          db.rank.setAutoAnalysis(id, value, req.body.cap);
         }
         if (action === "feedback") db.rank.feedback(id, req.body.feedback);
+        if (action === "grade") db.rank.grade(id, req.body.level);
         if (action === "analyze" || action === "sample") {
           if (!configured) throw Error("请先配置 ZLHub");
           if (action === "sample")
@@ -178,7 +188,7 @@ app.post<{ Body: Input; Params: { action: string } }>(
       } catch (e) {
         const message =
           e instanceof Error &&
-          /^(偏好|每日|分析|已达|反馈|文章|请先|证据)/.test(e.message)
+          /^(偏好|分析|反馈|文章|请先|证据)/.test(e.message)
             ? e.message
             : "模型调用失败，请检查配置或稍后再试";
         return res.code(400).send({ message });

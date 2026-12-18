@@ -51,7 +51,7 @@ try {
     must: "调价公告",
     focus: "模型价格变化",
   });
-  store.rank.budget(true, 1);
+  store.rank.setAutoAnalysis(id, true, null);
   await store.notify.configure({
     time: "08:30",
     url: "https://1.1.1.1/mock",

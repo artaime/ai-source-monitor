@@ -17,8 +17,8 @@ test("首次默认仅收录最新五条，后续轮询不回填历史，允许�
   });
   const db = openStore(":memory:", async () => batch(1471));
   t.after(() => db.close());
-  db.rank.budget(true, 10);
   db.save(batch(1470), "one", 30);
+  db.rank.setAutoAnalysis(1, true, null);
   assert.deepEqual(
     db.articles().map((a) => a.published),
     [2469, 2468, 2467, 2466, 2465],
@@ -37,7 +37,7 @@ test("首次默认仅收录最新五条，后续轮询不回填历史，允许�
   const id = db.save(batch(40), "two", 30, undefined, undefined, "", false, 30);
   assert.equal(db.articles({ source: id }).length, 30);
 });
-test("手动分析可并发，单篇重复请求不扣额度，期间仍可收藏和标记已读", async (t) => {
+test("手动分析可并发，单篇重复请求不计次，期间仍可收藏和标记已读", async (t) => {
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => (finish = resolve));
   const db = openStore(":memory:", undefined, async () => {
@@ -98,6 +98,8 @@ test("来源、收藏、分组和未读先筛选再截取，保留跨来源合�
     for (const a of db.articles({ source: 3, limit: 501 }))
       db.mark(a.id, "seen", true);
     assert.equal(db.articles().length, 500);
+    db.rank.grade(1, "重要");
+    assert.equal(db.articles({ level: "重要" })[0].id, 1);
     assert.ok(!db.articles().some((a) => a.id === 1));
     for (const scope of [
       { source: id },
@@ -117,6 +119,27 @@ test("来源、收藏、分组和未读先筛选再截取，保留跨来源合�
   } finally {
     db.close();
   }
+});
+test("手动分级优先于重新分析，反馈独立，恢复后使用 AI 级别", async (t) => {
+  const db = openStore(":memory:", undefined, async () => result);
+  t.after(() => db.close());
+  db.save(item, "first", 30);
+  db.mark(1, "star", true);
+  assert.equal(db.articles({ level: "未分级" }).length, 1);
+  assert.throws(() => db.rank.grade(1, "推荐"), /级别无效/);
+  db.rank.grade(1, "重要");
+  await db.rank.run(1);
+  await db.rank.run(1);
+  assert.equal(
+    db.articles({ star: true, recommended: true, level: "重要" })[0].result
+      ?.level,
+    "精选",
+  );
+  db.rank.feedback(1, -1);
+  assert.equal(db.articles({ recommended: true }).length, 0);
+  assert.equal(db.articles({ reaction: "-1" })[0].effectiveLevel, "重要");
+  db.rank.grade(1, null);
+  assert.equal(db.articles()[0].effectiveLevel, "精选");
 });
 const result: Verdict = {
   level: "精选",
@@ -138,7 +161,7 @@ test("相同原文跨来源合并，已读和收藏同步，保留有意义的�
   assert.equal(db.articles().find((x) => x.star)?.feedback, -1);
   db.close();
 });
-test("偏好仅对单个来源生效，自动分析不处理基线和重复条目，超额保留任务", async () => {
+test("偏好仅对单个来源生效，自动分析不处理基线和重复条目，超过 30 次仍可分析", async () => {
   let calls = 0;
   const db = openStore(":memory:", undefined, async (_, p) => {
     calls++;
@@ -152,23 +175,85 @@ test("偏好仅对单个来源生效，自动分析不处理基线和重复条�
   );
   r.preference("source:1", { focus: "来源", must: "" });
   assert.equal(r.resolve(2).focus, "");
-  r.budget(true, 0);
   db.save(item, "one", 30);
+  r.setAutoAnalysis(1, true, null);
   db.group(1, "技术");
   assert.equal(db.articles()[0].state, "");
   const next = feed("https://a.org/b");
   db.save(next, "one", 30, 1);
-  await r.work();
-  assert.equal(calls, 0);
   assert.equal(db.articles().filter((a) => a.state === "待分析").length, 1);
-  r.budget(true, 1);
+  for (let i = 0; i < 30; i++) r.consume();
   await r.work();
   db.save(next, "one", 30, 1);
   await r.work();
   assert.equal(calls, 1);
   assert.equal(db.articles().find((a) => a.result)?.result?.level, "精选");
-  assert.equal(r.settings().used, 1);
+  await r.run(1);
+  await r.preview(item.items[0], r.resolve(1));
+  assert.equal(r.settings().used, 33);
   db.close();
+});
+test("默认关闭，按来源限次，手动和预览独立，次日自动继续排队任务", async (t) => {
+  let now = Date.parse("2026-12-17T15:59:59Z");
+  t.mock.method(Date, "now", () => now);
+  const db = openStore(":memory:", undefined, async () => result);
+  t.after(() => db.close());
+  const r = db.rank;
+  const add = (id: number, n: number) =>
+    db.save(feed(`https://example.org/${id}/${n}`), String(id), 30, id);
+  for (const id of [1, 2])
+    db.save(feed("https://example.org/" + id), String(id), 30);
+  add(1, 0);
+  await r.work();
+  assert.equal(r.settings().used, 0);
+  for (const cap of [0, -1, 1.2])
+    assert.throws(() => r.setAutoAnalysis(1, true, cap));
+  r.setAutoAnalysis(1, true, 1);
+  r.setAutoAnalysis(2, true, 2);
+  add(1, 1);
+  add(1, 2);
+  add(2, 1);
+  await r.work();
+  await r.work();
+  await r.work();
+  assert.equal(r.settings().auto[1].used, 1);
+  assert.equal(r.settings().auto[2].used, 1);
+  assert.equal(db.articles().filter((a) => a.state === "待分析").length, 1);
+  await r.run(1);
+  await r.preview(item.items[0], r.resolve(1));
+  assert.equal(r.settings().auto[1].used, 1);
+  assert.equal(r.settings().used, 4);
+  now += 1000;
+  assert.equal(r.settings().auto[1].used, 0);
+  await r.work();
+  assert.equal(r.settings().auto[1].used, 1);
+  assert.equal(r.settings().auto[2].used, 0);
+  add(1, 3);
+  r.setAutoAnalysis(1, false, 1);
+  assert.ok(db.articles().every((a) => !a.state));
+  r.setAutoAnalysis(1, true, 1);
+  assert.equal(r.settings().auto[1].used, 1);
+});
+test("自动重试受来源上限约束，手动失败不会占用自动次数", async (t) => {
+  let now = Date.parse("2026-12-17T08:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const db = openStore(":memory:", undefined, async () => {
+    throw Error("模拟失败");
+  });
+  t.after(() => db.close());
+  const id = db.save(item, "one", 30);
+  db.rank.setAutoAnalysis(id, true, 1);
+  db.save(feed("https://a.org/retry"), "one", 30, id);
+  await assert.rejects(db.rank.work());
+  now += 61000;
+  await db.rank.work();
+  assert.equal(db.rank.settings().auto[id].used, 1);
+  assert.equal(db.articles({ article: 2 })[0].state, "等待重试");
+  db.rank.setAutoAnalysis(id, true, 2);
+  await assert.rejects(db.rank.work());
+  await assert.rejects(db.rank.run(1));
+  assert.equal(db.articles({ article: 1 })[0].state, "分析失败");
+  assert.equal(db.rank.settings().auto[id].used, 2);
 });
 test("模型错误后原文可读、允许重试，修订后旧结果清除", async () => {
   let calls = 0;
@@ -191,8 +276,8 @@ test("分析期间发生修订时，旧请求不能覆盖新版本的待分析�
     finish = resolve;
   });
   const db = openStore(":memory:", undefined, () => pending);
-  db.rank.budget(true, 3);
   db.save(item, "one", 30);
+  db.rank.setAutoAnalysis(1, true, null);
   const first = db.rank.run(1);
   await assert.rejects(db.rank.run(1), /正在分析/);
   db.save(feed(item.items[0].address, "修订版"), "one", 30, 1);

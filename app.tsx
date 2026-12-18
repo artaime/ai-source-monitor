@@ -1,3 +1,4 @@
+import { GradePicker } from "./GradePicker.tsx";
 import type { Ticket, Operation, SourceEdit } from "./management.ts";
 import { SourceEditor, EditSummary } from "./SourceEditor.tsx";
 import { Notifications } from "./NotificationsPanel.tsx";
@@ -54,8 +55,10 @@ const examples = [
 ];
 const emptyPref = { focus: "", must: "" };
 const defaults = {
-  enabled: false,
-  cap: 30,
+  auto: {} as Record<
+    number,
+    { enabled: boolean; cap: number | null; used: number }
+  >,
   used: 0,
   prefs: {} as Record<string, Preference>,
 };
@@ -144,16 +147,18 @@ function App() {
       wait(false);
     }
   }
-  const [budgetOpen, dialog] = useState(false),
+  const [budgetId, dialog] = useState(0),
     [initialLimit, setInitialLimit] = useState(5),
     [groupedSources, setGroupedSources] = useState(true),
     [level, choose] = useState(""),
     [focus, focusOn] = useState(""),
+    [must, setMust] = useState(""),
     [sample, display] = useState<Verdict>();
   const [page, go] = useState("情报中心"),
     [filter, select] = useState(0),
     [query, search] = useState(""),
-    [unread, toggle] = useState(false);
+    [view, setView] = useState("全部"),
+    [reaction, setReaction] = useState("");
   const [url, input] = useState<string | null>(null),
     [preview, show] = useState<{
       name: string;
@@ -172,11 +177,16 @@ function App() {
     [panel, open] = useState(false),
     [expanded, expand] = useState(0);
   const [limit, setLimit] = useState(500);
+  const [located, locate] = useState(0);
   const scope = new URLSearchParams({
+    article: String(located),
     source: String(filter),
     group: page === "消息源" ? "" : group,
     star: page === "收藏夹" ? "1" : "0",
-    unread: unread ? "1" : "0",
+    unread: view === "未读" ? "1" : "0",
+    recommended: view === "推荐" ? "1" : "0",
+    level,
+    reaction,
   }).toString();
   const request = useRef({ scope, limit, version: 0 });
   async function load() {
@@ -202,20 +212,24 @@ function App() {
     return () => clearInterval(t);
   }, [scope, limit]);
   function navigate(p: string, id = 0) {
+    dialog(0);
     setLimit(500);
     go(p);
     setArchived(false);
     setDiagnosis("");
+    locate(0);
     expand(0);
     choose("");
     setGroup("");
     select(id);
-    toggle(false);
+    setView("全部");
+    setReaction("");
     search("");
     warn("");
   }
   function edit(s: string | null) {
     setInitialLimit(5);
+    setMust("");
     input(s);
     focusOn("");
     display(undefined);
@@ -227,8 +241,7 @@ function App() {
   }
   const [analysis, setAnalysis] = useState<Record<number, string>>({});
   async function analyze(id: number) {
-    if (analysis[id] === "分析中" || !confirm(disclosure + " 确认分析？"))
-      return;
+    if (analysis[id] === "分析中") return;
     setAnalysis((prev) => ({ ...prev, [id]: "分析中" }));
     let error = "";
     try {
@@ -252,7 +265,7 @@ function App() {
         display(r);
         await load();
       } else {
-        if (action === "budget") dialog(false);
+        if (action === "budget") dialog(0);
         if (action === "add") {
           edit(null);
           navigate("情报中心");
@@ -266,25 +279,26 @@ function App() {
     }
   }
   const matches = (s: string) => s.toLowerCase().includes(query.toLowerCase());
-  const rows = (loaded === scope ? articles : []).filter(
-    (a) =>
-      (!filter || (a.origins ?? [a.source]).includes(filter)) &&
-      (!group ||
-        sources.some(
-          (s) => (a.origins ?? [a.source]).includes(s.id) && inGroup(s),
-        )) &&
-      (!unread || !a.seen) &&
-      (page !== "收藏夹" || a.star) &&
-      (!level ||
-        (level === "推荐"
-          ? a.feedback !== -1 &&
-            ["重要", "精选"].includes(a.result?.level ?? "")
-          : level === "不感兴趣"
-            ? a.feedback === -1
-            : a.result?.level === level)) &&
-      matches(a.title + " " + a.summary + " " + (a.result?.summary ?? "")),
+  const rows = (loaded === scope ? articles : []).filter((a) =>
+    matches(a.title + " " + a.summary + " " + (a.result?.summary ?? "")),
+  );
+  const groupPicker = !filter && groups.length > 0 && (
+    <select
+      aria-label="按分组筛选"
+      value={group}
+      onChange={(e) => {
+        setLimit(500);
+        setGroup(e.target.value);
+      }}
+    >
+      <option value="">全部分组</option>
+      {groups.map((g) => (
+        <option key={g}>{g}</option>
+      ))}
+    </select>
   );
   const title = sources.find((s) => s.id === filter)?.name || page;
+  const budgetSource = sources.find((s) => s.id === budgetId);
   const listed = all.filter(
     (s) =>
       !!s.removed === archived &&
@@ -345,7 +359,10 @@ function App() {
               aria-label="搜索"
               placeholder="搜索当前列表"
               value={query}
-              onChange={(e) => search(e.target.value)}
+              onChange={(e) => {
+                locate(0);
+                search(e.target.value);
+              }}
             />
           </div>
           <button onClick={() => open(!panel)}>
@@ -364,31 +381,19 @@ function App() {
             <div className="heading">
               <h1>{title}</h1>
             </div>
-            {budgetOpen && (
+            {budgetSource && (
               <AnalysisBudget
+                key={budgetId}
+                source={budgetSource}
                 settings={settings}
                 error={error}
                 busy={busy}
-                close={() => dialog(false)}
+                close={() => dialog(0)}
                 save={(data) => run("budget", data)}
               />
             )}
 
-            {!filter && groups.length > 0 && (
-              <select
-                aria-label="按分组筛选"
-                value={group}
-                onChange={(e) => {
-                  setLimit(500);
-                  setGroup(e.target.value);
-                }}
-              >
-                <option value="">全部分组</option>
-                {groups.map((g) => (
-                  <option key={g}>{g}</option>
-                ))}
-              </select>
-            )}
+            {page === "消息源" && groupPicker}
             <datalist id="groups">
               {groups.map((g) => (
                 <option key={g} value={g} />
@@ -425,14 +430,9 @@ function App() {
                   >
                     分组展示
                   </button>
-                  <button
-                    onClick={() => {
-                      warn("");
-                      dialog(true);
-                    }}
-                  >
-                    自动分析与额度
-                  </button>
+                  <small title="含自动分析、手动分析、预览、条件判断及重试">
+                    今日共请求 {settings.used} 次
+                  </small>
                 </nav>
                 {diagnosis && <p className="insight full">{diagnosis}</p>}
                 {archived && !all.some((s) => s.removed) && (
@@ -447,7 +447,20 @@ function App() {
                 );
                 const cards = members.map((s) => (
                   <article key={s.id}>
-                    <b>{s.name}</b>
+                    {archived ? (
+                      <b>{s.name}</b>
+                    ) : (
+                      <button
+                        className="sourceLink"
+                        title="查看该来源的全部消息"
+                        onClick={() => {
+                          navigate("情报中心", s.id);
+                          window.scrollTo(0, 0);
+                        }}
+                      >
+                        {s.name}
+                      </button>
+                    )}
                     <p>{s.url}</p>
                     <small>
                       {
@@ -507,6 +520,17 @@ function App() {
                             }}
                           >
                             编辑消息源
+                          </button>
+                          <button
+                            onClick={() => {
+                              warn("");
+                              dialog(s.id);
+                            }}
+                          >
+                            自动分析 ·{" "}
+                            {settings.auto[s.id]?.enabled
+                              ? `今日 ${settings.auto[s.id].used} / ${settings.auto[s.id].cap ?? "不限"}`
+                              : "关闭"}
                           </button>
                           <button
                             onClick={() => {
@@ -633,40 +657,80 @@ function App() {
               })
             ) : (
               <>
-                <nav>
-                  {["全部", "未读"].map((t, i) => (
-                    <button
-                      key={t}
-                      className={unread === !!i ? "chosen" : ""}
-                      onClick={() => {
-                        setLimit(500);
-                        toggle(!!i);
-                      }}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                  <select
-                    aria-label="推荐筛选"
-                    value={level}
-                    onChange={(e) => choose(e.target.value)}
-                  >
-                    <option value="">全部级别</option>
-                    {["推荐", "重要", "精选", "普通", "不感兴趣"].map((l) => (
-                      <option key={l}>{l}</option>
-                    ))}
-                  </select>
-                  <small>{rows.length} 条</small>
-                </nav>
+                {located ? (
+                  <button onClick={() => navigate("情报中心")}>
+                    返回全部情报
+                  </button>
+                ) : (
+                  <nav className="newsBar" aria-label="情报筛选">
+                    <div className="newsTabs">
+                      {["全部", "未读", "推荐"].map((t) => (
+                        <button
+                          key={t}
+                          className={view === t ? "chosen" : ""}
+                          aria-current={view === t ? "page" : undefined}
+                          title={
+                            t === "推荐"
+                              ? "重要和精选，排除不感兴趣的消息"
+                              : undefined
+                          }
+                          onClick={() => {
+                            setLimit(500);
+                            setView(t);
+                          }}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="newsFilters">
+                      {groupPicker}
+                      <select
+                        aria-label="消息级别"
+                        value={level}
+                        onChange={(e) => {
+                          setLimit(500);
+                          choose(e.target.value);
+                        }}
+                      >
+                        <option value="">全部级别</option>
+                        {["重要", "精选", "普通", "未分级"].map((l) => (
+                          <option key={l}>{l}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="用户反馈"
+                        value={reaction}
+                        onChange={(e) => {
+                          setLimit(500);
+                          setReaction(e.target.value);
+                        }}
+                      >
+                        <option value="">全部反馈</option>
+                        <option value="1">有用</option>
+                        <option value="-1">不感兴趣</option>
+                        <option value="0">未反馈</option>
+                      </select>
+                    </div>
+                    <small>
+                      {rows.length}
+                      {more ? "+" : ""} 条
+                    </small>
+                  </nav>
+                )}
                 {rows.map((a) => (
                   <article key={a.id}>
                     <div className="meta">
+                      <GradePicker
+                        article={a}
+                        save={(level) => run("grade", { id: a.id, level })}
+                      />
                       <Radio />
                       {all
                         .filter((s) => (a.origins ?? [a.source]).includes(s.id))
                         .map((s) => s.name + (s.removed ? "（已移除）" : ""))
                         .join(" · ")}
-                      {a.result && <b className="level">{a.result.level}</b>}
+
                       <small>
                         {a.previous
                           ? "修订于 " + date(a.added)
@@ -689,7 +753,9 @@ function App() {
                         <b>AI 摘要</b> {a.result.summary}
                         {expanded === a.id && (
                           <>
-                            <p>推荐理由　{a.result.reason}</p>
+                            <p>
+                              AI 判断 · {a.result.level}　{a.result.reason}
+                            </p>
                             <blockquote>
                               原文摘录　{a.result.evidence}
                             </blockquote>
@@ -962,6 +1028,7 @@ function App() {
                 selector,
                 category,
                 focus,
+                must,
               });
             }}
           >
@@ -1065,6 +1132,15 @@ function App() {
                     display(undefined);
                   }}
                 />
+                <textarea
+                  placeholder="必报词（可选，每行一个）"
+                  value={must}
+                  maxLength={500}
+                  onChange={(e) => {
+                    setMust(e.target.value);
+                    display(undefined);
+                  }}
+                />
                 <p>{disclosure}</p>
                 <button
                   type="button"
@@ -1073,6 +1149,7 @@ function App() {
                     run("sample", {
                       category,
                       focus,
+                      must,
                       title: preview.items[0].title,
                       summary: preview.items[0].summary,
                     })
@@ -1092,7 +1169,7 @@ function App() {
                     value={minutes}
                     onChange={(e) => period(+e.target.value)}
                   >
-                    <Periods />
+                    <Periods current={minutes} />
                   </select>
                 </label>
                 <label>
@@ -1133,34 +1210,44 @@ function Periods({ current = 30 }: { current?: number }) {
     ));
 }
 function AnalysisBudget({
+  source,
   settings,
   error,
   busy,
   close,
   save,
 }: {
+  source: Source;
   settings: typeof defaults;
   error: string;
   busy: boolean;
   close: () => void;
   save: (data: object) => void;
 }) {
-  const [enabled, enable] = useState(settings.enabled),
-    [cap, limit] = useState(settings.cap);
+  const config = settings.auto[source.id];
+  const [enabled, enable] = useState(config?.enabled ?? false);
+  const [cap, setCap] = useState(String(config?.cap ?? ""));
   return (
     <div className="veil">
       <form
+        role="dialog"
+        aria-label="自动分析与用量"
         onSubmit={(e) => {
           e.preventDefault();
-          save({ value: enabled, cap });
+          save({
+            id: source.id,
+            value: enabled,
+            cap: cap ? Number(cap) : null,
+          });
         }}
       >
-        <button type="button" aria-label="关闭额度设置" onClick={close}>
+        <button type="button" aria-label="关闭自动分析设置" onClick={close}>
           <X />
         </button>
-        <h2>自动分析与额度</h2>
+        <h2>自动分析与用量</h2>
+        <b>{source.name}</b>
         <label>
-          自动分析新增和修订（全局）
+          自动分析新增和修订
           <input
             type="checkbox"
             checked={enabled}
@@ -1168,20 +1255,21 @@ function AnalysisBudget({
           />
         </label>
         <label>
-          每日分析请求上限
+          每日自动分析上限
           <input
-            required
             type="number"
-            min={0}
-            max={10000}
+            min={1}
+            placeholder="不限"
             value={cap}
-            onChange={(e) => limit(+e.target.value)}
+            onChange={(e) => setCap(e.target.value)}
           />
         </label>
         <p>
-          今日已用 {settings.used} 次，含预览和重试，北京时间零点重置。
-          {disclosure}
+          今日已自动分析 {config?.used ?? 0}{" "}
+          次，含自动重试。上限留空表示不限，达到上限后排队，北京时间零点重新计数。
         </p>
+        <p>关闭会取消待分析任务。手动分析和条件通知独立运行，不占用此上限。</p>
+        <small>{disclosure}</small>
         {error && <p role="alert">{error}</p>}
         <button className="primary" disabled={busy}>
           保存设置

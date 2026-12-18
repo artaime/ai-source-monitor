@@ -75,7 +75,7 @@ test("地址及规则变更使用确认的试采结果，同 UID 不覆盖历史
   db.mark(1, "star", true);
   db.mark(1, "seen", false);
   await db.rank.run(1);
-  db.rank.budget(true, 20);
+  db.rank.setAutoAnalysis(id, true, null);
   const a = await db.manage.edit(
     id,
     { url: next, mode: "list", selector: ".news a" },

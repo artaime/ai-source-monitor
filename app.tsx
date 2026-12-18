@@ -1572,16 +1572,75 @@ function Assist({
     [proposal, suggest] = useState("");
   const [status, setStatus] = useState("");
   const [deciding, setDeciding] = useState("");
-  async function decideTask(token: string, value: boolean, alert = false) {
+  const currentSession = useRef(session);
+  currentSession.current = session;
+  const tracking = history.tasks?.find(
+    (t) =>
+      t.steps &&
+      (t.status === "执行中" ||
+        (t.status === "待确认" && t.token === deciding)),
+  )?.token;
+  useEffect(() => {
+    if (!tracking) return;
+    let current = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const { tasks } = await post("history", { session });
+        if (!current) return;
+        const task = tasks.find((t: TaskCard) => t.token === tracking);
+        if (!task) return;
+        if (task.status !== "待确认") {
+          setHistory((h) => {
+            const previous = h.tasks?.find((t) => t.token === tracking);
+            if (
+              !previous ||
+              !["待确认", "执行中"].includes(previous.status) ||
+              JSON.stringify(previous) === JSON.stringify(task)
+            )
+              return h;
+            return { ...h, tasks };
+          });
+          if (task.status !== "执行中") return;
+        }
+      } catch {
+        /* The decision request also returns the final receipt. */
+      }
+      if (current) timer = window.setTimeout(poll, 600);
+    };
+    timer = window.setTimeout(poll, 400);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [session, tracking]);
+  async function decideTask(
+    token: string,
+    value: boolean,
+    alert = false,
+    adjust = false,
+  ) {
     setDeciding(token);
     setStatus("");
     try {
       if (alert) {
         const { actions } = await post("decide", { token, session, value });
+        if (currentSession.current !== session) return;
         setHistory((h) => ({ ...h, actions }));
       } else {
         const { tasks } = await post("decideTask", { token, session, value });
+        if (currentSession.current !== session) return;
         setHistory((before) => ({ ...before, tasks }));
+        if (adjust) {
+          const created = tasks.find(
+            (t: TaskCard) => t.token === token,
+          )?.created;
+          const question = history.turns.findLast(
+            (t) => t.created <= created,
+          )?.question;
+          type((question ? question + "\n" : "") + "请调整上次计划，");
+          composer.current?.focus();
+        }
       }
       onChange();
     } catch (e) {
@@ -1992,9 +2051,12 @@ function Assist({
                     <details
                       className="taskReceipt"
                       key={task.token}
-                      open={["部分完成", "失败", "已中断", "已失效"].includes(
-                        task.status,
-                      )}
+                      open={
+                        (!!task.steps && task.status !== "已取消") ||
+                        ["部分完成", "失败", "已中断", "已失效"].includes(
+                          task.status,
+                        )
+                      }
                     >
                       <summary>
                         {task.title} · {task.status}
@@ -2002,9 +2064,11 @@ function Assist({
                           <span className="taskOutcome">{task.result}</span>
                         )}
                       </summary>
-                      {task.lines.map((line, i) => (
-                        <div key={i}>{line}</div>
-                      ))}
+                      {task.steps ? (
+                        <PlanSteps task={task} />
+                      ) : (
+                        task.lines.map((line, i) => <div key={i}>{line}</div>)
+                      )}
                     </details>
                   ))}
               </div>
@@ -2092,12 +2156,26 @@ function Assist({
               .map((t) => (
                 <section className="taskCard" key={t.token}>
                   <b>{t.title}</b>
-                  <ul>
-                    {t.lines.map((line, i) => (
-                      <li key={i}>{line}</li>
-                    ))}
-                  </ul>
+                  {t.steps ? (
+                    <PlanSteps task={t} />
+                  ) : (
+                    <ul>
+                      {t.lines.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  )}
                   <footer>
+                    {t.steps && (
+                      <button
+                        disabled={!!job || !!deciding}
+                        onClick={() =>
+                          void decideTask(t.token, false, false, true)
+                        }
+                      >
+                        调整计划
+                      </button>
+                    )}
                     <button
                       disabled={!!job || !!deciding}
                       onClick={() => void decideTask(t.token, false)}
@@ -2109,7 +2187,11 @@ function Assist({
                       disabled={!!job || !!deciding}
                       onClick={() => void decideTask(t.token, true)}
                     >
-                      {deciding === t.token ? "处理中…" : "确认执行"}
+                      {deciding === t.token
+                        ? "处理中…"
+                        : t.steps
+                          ? "确认全部执行"
+                          : "确认执行"}
                     </button>
                   </footer>
                 </section>
@@ -2194,3 +2276,38 @@ function Assist({
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
+
+function PlanSteps({ task }: { task: TaskCard }) {
+  const pending = task.status === "待确认";
+  return (
+    <>
+      {pending && (
+        <p>
+          一次确认后按顺序执行。失败时跳过依赖步骤，其他步骤继续，已成功的操作保留。
+        </p>
+      )}
+      <ol className="planSteps" aria-live={pending ? "off" : "polite"}>
+        {task.steps?.map((s, i) => (
+          <li key={i}>
+            <b>{s.title}</b>
+            {!pending && <span data-state={s.status}>{s.status}</span>}
+            {pending && s.after.length > 0 && (
+              <small>依赖第 {s.after.join("、")} 步</small>
+            )}
+            {s.result && <div>{s.result}</div>}
+            {pending ? (
+              s.lines.map((line, j) => <div key={j}>{line}</div>)
+            ) : (
+              <details>
+                <summary>查看配置</summary>
+                {s.lines.map((line, j) => (
+                  <div key={j}>{line}</div>
+                ))}
+              </details>
+            )}
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}

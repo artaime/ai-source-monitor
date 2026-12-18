@@ -572,12 +572,58 @@ try {
           body: 'data: {"delta":"发现采集失败"}\n\n',
         }),
       );
+      const task = {
+        title: "执行计划 · 2 步",
+        token: "demo-plan",
+        created: 2,
+        status: "待确认",
+        result: "",
+        lines: [],
+        steps: [
+          {
+            title: "设置订阅",
+            lines: ["目标分组 · 工程"],
+            status: "待执行",
+            result: "",
+            after: [] as number[],
+          },
+          {
+            title: "立即检查",
+            lines: ["按新设置检查"],
+            status: "待执行",
+            result: "",
+            after: [1],
+          },
+        ],
+      };
+      let showPlan = false;
+      let decisions = 0;
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      await page.route("**/api/decideTask", async (route) => {
+        decisions++;
+        assert.equal(route.request().postDataJSON().value, true);
+        task.status = "执行中";
+        task.steps[0].status = "已完成";
+        task.steps[0].result = "分组已更新";
+        task.steps[1].status = "执行中";
+        await gate;
+        task.status = "部分完成";
+        task.result = "已完成 1 步，失败 1 步";
+        task.steps[1].status = "失败";
+        task.steps[1].result = "检查失败，请稍后重试";
+        await route.fulfill({ json: { tasks: [task] } });
+      });
       await page.route("**/api/history", (route) =>
         route.fulfill({
           json: {
             actions: [],
+            tasks: showPlan ? [task] : [],
             turns: [
               {
+                created: 1,
                 question: "哪些订阅有问题？",
                 answer:
                   "## 发现采集失败\n\n**检查** [来源](https://example.org)\n\n|来源|状态|\n|---|---|\n|示例|失败|\n\n```js\nconst x = 1;\n```",
@@ -598,6 +644,18 @@ try {
       assert.equal(await page.locator(".chatAnswer td").count(), 2);
       await page.locator(".chatAnswer pre code").waitFor();
       assert.equal(await page.getByLabel("模型信息").count(), 0);
+      showPlan = true;
+      await input.fill("先设置分组，再检查订阅");
+      await input.press("Enter");
+      const plan = page.locator(".agent .planSteps").first();
+      await plan.getByText("依赖第 1 步").waitFor();
+      assert.equal(await plan.locator("li").count(), 2);
+      await click("确认全部执行");
+      await plan.getByText("执行中", { exact: true }).waitFor();
+      finish();
+      await plan.getByText("检查失败，请稍后重试").waitFor();
+      await plan.getByText("分组已更新").waitFor();
+      assert.equal(decisions, 1);
       await page.route("**/api/sessions", (route) =>
         route.fulfill({ json: [{ session: "demo", title: "测试历史" }] }),
       );

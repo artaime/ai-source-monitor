@@ -1485,3 +1485,40 @@ footer,
   max-height: 120px;
   overflow: auto;
 }
+
+.planSteps {
+  padding-left: 22px;
+  margin: 10px 0;
+  font-size: 13px;
+  color: #536b80;
+  white-space: pre-wrap;
+}
+.taskCard .planSteps {
+  max-height: 44dvh;
+  overflow: auto;
+  padding-right: 5px;
+}
+.planSteps li {
+  padding: 8px 0;
+  border-top: 1px solid #dceae9;
+}
+.planSteps b,
+.planSteps li::marker {
+  color: #153653;
+  font-weight: 600;
+}
+.planSteps span,
+.planSteps small {
+  margin-left: 8px;
+  color: #087970;
+}
+.planSteps span:is([data-state="失败"], [data-state="部分完成"], [data-state="已跳过"]) {
+  color: #b64323;
+}
+.taskCard:has(.planSteps) p {
+  font-size: 13px;
+  color: #536b80;
+}
+.taskCard:has(.planSteps) footer {
+  flex-wrap: wrap;
+}

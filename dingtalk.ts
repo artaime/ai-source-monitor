@@ -32,7 +32,7 @@ type Notice = {
 export function dingMessage(data: Notice, keyword: string) {
   const title = [
     keyword,
-    "Tech Radar",
+    "AI信源监测平台",
     data.kind === "测试"
       ? "测试通知"
       : data.kind === "简报"
@@ -72,7 +72,7 @@ export function dingMessage(data: Notice, keyword: string) {
       .join("\n");
     if (Buffer.byteLength([...lines, entry].join("\n\n")) > 3500) {
       lines.push(
-        "另有 " + (entries.length - i) + " 条，请在 Tech Radar 查看。",
+        "另有 " + (entries.length - i) + " 条，请在 AI信源监测平台 查看。",
       );
       break;
     }

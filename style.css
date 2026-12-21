@@ -398,6 +398,13 @@ section {
 .hookRules div {
   flex: 1;
 }
+@media (min-width: 681px) {
+  .hookRules div + div {
+    margin-left: 10px;
+    padding-left: 20px;
+    border-left: 1px solid #d7e3eb;
+  }
+}
 .hookRules b {
   color: #21394f;
   margin-left: auto;
@@ -457,6 +464,93 @@ section {
 .conditionHead {
   justify-content: space-between;
 }
+.customAlert .conditionHead {
+  flex-wrap: wrap;
+}
+.conditionHead .sourceLink {
+  flex: 1 1 200px;
+  padding: 5px 0;
+  text-decoration: underline dotted;
+  text-underline-offset: 4px;
+}
+.hookRules .quietRule {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.quietSummary {
+  white-space: pre-line;
+  text-align: right;
+}
+.quietPeriod {
+  display: grid;
+  grid-template-columns: 1fr 40px 1fr;
+  align-items: center;
+  gap: 8px 4px;
+  max-width: 396px;
+  padding: 10px 0;
+  border-top: 1px solid #e7edf2;
+  font-size: 13px;
+  color: #576e83;
+}
+.quietPresets,
+.quietDays {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 4px;
+}
+.quietPresets {
+  grid-row: 1;
+  margin-right: 34px;
+}
+.quietPresets button,
+.quietDays button {
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  justify-content: center;
+}
+.quietDays button {
+  flex: 1;
+  padding: 6px 0;
+  font-size: 12px;
+  border: 1px solid #dce7eb;
+}
+.quietPeriod button[aria-pressed="true"] {
+  background: #e2f3f0;
+  border-color: #8ac8bf;
+  font-weight: 600;
+}
+.quietPeriod button:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.quietPeriod span {
+  text-align: center;
+}
+.quietPeriod small {
+  grid-column: 1 / -1;
+}
+.quietRemove {
+  grid-area: 1 / 3;
+  justify-self: end;
+  padding: 7px;
+}
+.quietRemove:hover {
+  color: #b44343;
+  background: #fff1ef;
+}
+.quietHours > button {
+  padding: 5px 0;
+  color: #087970;
+}
+.quietHours input[type="time"] {
+  min-width: 0;
+  padding: 8px 4px;
+}
+.quietHours small {
+  display: block;
+  margin-top: 6px;
+}
 .alertLevels {
   display: flex;
   gap: 8px 16px;
@@ -484,6 +578,9 @@ section {
   min-width: 160px;
 }
 @media (max-width: 680px) {
+  .conditionHead .sourceLink {
+    flex-basis: 100%;
+  }
   .hookField {
     grid-template-columns: minmax(0, 1fr);
     gap: 5px;
@@ -619,9 +716,9 @@ section {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sourcePicker {
+.sourcePicker,
+.commandTemplates {
   width: min(620px, 94vw);
-  height: min(620px, 88dvh);
   max-width: none;
   padding: 20px;
   color: #18314a;
@@ -629,11 +726,16 @@ section {
   border-radius: 16px;
   box-shadow: 0 18px 64px #18314a22;
 }
-.sourcePicker[open] {
+.sourcePicker {
+  height: min(620px, 88dvh);
+}
+.sourcePicker[open],
+.commandTemplates[open] {
   display: flex;
   flex-direction: column;
 }
-.sourcePicker::backdrop {
+.sourcePicker::backdrop,
+.commandTemplates::backdrop {
   background: #11283e55;
 }
 .pickerTop,
@@ -909,6 +1011,8 @@ select {
 .chatBar {
   padding: 16px 0;
   border-bottom: 1px solid #dfeaec;
+  gap: 4px;
+  white-space: nowrap;
 }
 .chatBar > svg,
 .chatWelcome > svg {
@@ -921,6 +1025,47 @@ select {
 .chatBar button,
 .composerTools button {
   padding: 8px;
+}
+.chatBar .templateTrigger,
+.templateList button {
+  color: #087970;
+  font-size: 13px;
+  gap: 5px;
+  flex: none;
+  padding: 6px;
+}
+.commandTemplates {
+  max-height: min(740px, 88dvh);
+  white-space: normal;
+  padding: clamp(14px, 3vw, 22px);
+}
+.commandTemplates h3,
+.commandTemplates p {
+  margin: 0;
+}
+.commandTemplates > p {
+  margin: 4px 0 14px;
+}
+.templateList {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  border-top: 1px solid #dfeaec;
+}
+.templateList section {
+  margin: 0;
+  width: auto;
+  padding: 12px 6px 14px 0;
+  border-bottom: 1px solid #e7eff1;
+}
+.templateList p {
+  user-select: text;
+}
+.templateList mark {
+  background: #edf8f6;
+  color: #086962;
+  white-space: nowrap;
+  border-radius: 4px;
 }
 
 .sessionList {
@@ -1521,4 +1666,113 @@ footer,
 }
 .taskCard:has(.planSteps) footer {
   flex-wrap: wrap;
+}
+
+.loginPage {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 28px 16px;
+  background: #f2f6fa;
+}
+.loginBox {
+  width: min(100%, 416px);
+}
+.loginBrand,
+.loginSwitch,
+.accountBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.loginBrand {
+  justify-content: center;
+  font-size: 21px;
+  font-weight: 700;
+  margin-bottom: 22px;
+}
+.loginBrand svg:not(strong svg) {
+  width: 32px;
+  height: 32px;
+  color: #087970;
+}
+.loginBox form {
+  width: 100%;
+  max-height: none;
+  padding: clamp(22px, 6vw, 36px);
+  background:
+    radial-gradient(circle at 88% 11%, #13a08c 0 3px, transparent 4px),
+    repeating-radial-gradient(circle at top right, transparent 0 25px, #dcefeb 26px 27px, transparent 28px 31px) top right / 110px 90px no-repeat,
+    white;
+  border: 1px solid #dce7eb;
+  box-shadow: 0 12px 38px #18314a0b;
+}
+.loginBox h1 {
+  font-size: 23px;
+  margin: 0 0 22px;
+}
+.loginBox label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 14px;
+}
+.loginBox input {
+  min-width: 0;
+  color: #18314a;
+}
+.loginBox input:focus {
+  outline: 2px solid #087970;
+  outline-offset: 1px;
+}
+.loginBox form .primary {
+  margin-top: 8px;
+  padding: 11px;
+}
+.loginSwitch {
+  justify-content: center;
+  gap: 0;
+  color: #576e83;
+  font-size: 14px;
+  margin-top: 16px;
+}
+.loginSwitch button,
+.accountBar button {
+  width: auto;
+  color: #087970;
+  padding: 5px 8px;
+}
+.accountBar {
+  flex: none;
+  width: 100%;
+  margin-top: auto;
+  padding: 14px 4px 0;
+  border-top: 1px solid #dce7eb;
+}
+.accountBar > svg {
+  color: #087970;
+}
+.accountBar div {
+  flex: 1;
+  min-width: 0;
+}
+.accountBar span {
+  display: block;
+  font-weight: 600;
+}
+.accountBar small {
+  font-size: 12px;
+}
+@media (max-width: 680px) {
+  .accountBar {
+    padding: 4px 8px 0;
+  }
+  .accountBar div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .accountBar small {
+    flex: none;
+  }
 }

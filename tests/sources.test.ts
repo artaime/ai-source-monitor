@@ -82,7 +82,7 @@ test("官网发现、相对路径与静态列表", async () => {
   );
 });
 test("价格变化、无关变化、改版、失败后恢复与重启", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "tech-radar-"));
+  const dir = mkdtempSync(join(tmpdir(), "ai-source-monitor-"));
   const path = join(dir, "test.sqlite");
   const old = new DatabaseSync(path);
   old.exec(

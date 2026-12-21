@@ -54,6 +54,232 @@ INSERT INTO articles VALUES(1,1,'标题','https://example.com',1,NULL);`);
   }
   return { db, notify, start, record, group, at: (t: number) => (time = t) };
 }
+test("跨夜免打扰只暂停本渠道自动投递，测试直发，重启后按原顺序补发", async (t) => {
+  const sent: string[] = [];
+  const f = fixture(async (url, _, body) => {
+    sent.push(JSON.parse(body).kind ?? url.hostname);
+    return 200;
+  });
+  t.after(() => f.db.close());
+  const n = f.notify;
+  const quietHours = { start: "22:00", end: "08:30" };
+  await n.configure({ ...options, quietHours });
+  await n.configure({
+    channelId: 0,
+    level: "重要",
+    url: "https://oapi.dingtalk.com/robot/send?access_token=mock",
+  });
+  f.at(cutoff - 10.5 * 3600000);
+  f.record(1);
+  f.db.exec(`INSERT INTO alert_rules(source,channelId,condition) VALUES(1,1,'发布');
+    INSERT INTO alert_jobs(ruleId,channelId,source,key,version,title,address,evidence)
+    VALUES(1,1,1,'other',1,'发布','https://example.org','已发布');
+    UPDATE alert_jobs SET state='命中';`);
+  n.test();
+  await n.work();
+  assert.deepEqual(sent.sort(), ["oapi.dingtalk.com", "测试"]);
+  const restarted = f.start();
+  assert.deepEqual(restarted.view().channels[0].quietHours, quietHours);
+  f.at(cutoff - 1);
+  await restarted.work();
+  const waiting = restarted.view().logs.filter((l) => l.state === "待发送");
+  assert.equal(waiting.length, 2);
+  assert.ok(waiting.every((l) => l.quietUntil === cutoff && !l.tries));
+  f.at(cutoff);
+  await restarted.work();
+  await restarted.work();
+  assert.deepEqual(sent.slice(2), ["提醒", "条件提醒"]);
+  assert.ok(restarted.view().logs.every((l) => l.state === "已受理"));
+});
+test("午休和夜间分别排队，间隔正常投递，重启保留多段配置", async (t) => {
+  let sent = 0;
+  const f = fixture(async () => {
+    sent++;
+    return 200;
+  });
+  t.after(() => f.db.close());
+  const quietHours = [
+    { start: "22:00", end: "08:00" },
+    { start: "12:00", end: "13:30" },
+  ];
+  await f.notify.configure({ ...options, quietHours });
+  const n = f.start();
+  assert.deepEqual(n.view().channels[0].quietHours, quietHours);
+  const noon = cutoff + 210 * 60000;
+  f.at(noon);
+  f.record(1);
+  await n.work();
+  assert.equal(n.view().logs[0].quietUntil, noon + 90 * 60000);
+  assert.equal(sent, 0);
+  f.at(noon + 90 * 60000);
+  await n.work();
+  assert.equal(sent, 1);
+  f.at(noon + 3 * 3600000);
+  f.record(2);
+  await n.work();
+  assert.equal(sent, 2);
+  f.at(noon + 10 * 3600000);
+  f.record(3);
+  await n.work();
+  assert.equal(sent, 2);
+  assert.equal(n.view().logs[0].quietUntil, noon + 20 * 3600000);
+  f.at(noon + 20 * 3600000);
+  await n.work();
+  assert.equal(sent, 3);
+});
+test("按北京时间开始日匹配工作日和周末，周五跨周六、周日跨周一", async (t) => {
+  const f = fixture(async () => 200);
+  t.after(() => f.db.close());
+  const quietHours = [
+    { start: "22:00", end: "08:00", days: [1, 2, 3, 4, 5] },
+    { start: "23:00", end: "09:00", days: [6, 7] },
+    { start: "00:30", end: "02:00", days: [3] },
+  ];
+  await f.notify.configure({ ...options, quietHours });
+  const n = f.start();
+  assert.deepEqual(n.view().channels[0].quietHours, quietHours);
+  const beijing = (time: string) => Date.parse("2026-12-" + time + ":00+08:00");
+  const check = async (version: number, time: string, until?: string) => {
+    f.at(beijing(time));
+    f.record(version);
+    await n.work();
+    const log = n.view().logs[0];
+    assert.equal(log.quietUntil, until ? beijing(until) : null);
+    assert.equal(log.state, until ? "待发送" : "已受理");
+    if (until) {
+      f.at(beijing(until));
+      await n.work();
+      assert.equal(n.view().logs[0].state, "已受理");
+    }
+  };
+  await check(1, "18T22:00", "19T08:00");
+  await check(2, "19T08:15");
+  await check(3, "19T22:30");
+  await check(4, "21T01:00", "21T09:00");
+  await check(5, "21T22:00", "22T08:00");
+  await n.configure({ ...options, quietHours: quietHours[2] });
+  await check(6, "23T00:30", "23T02:00");
+  await check(7, "24T00:30");
+});
+test("渠道和分组拼接覆盖整个周末后周一补发，拒绝无效星期", async (t) => {
+  const f = fixture(async () => 200);
+  t.after(() => f.db.close());
+  const n = f.notify;
+  const morning = { start: "00:00", end: "12:00", days: [6, 7] };
+  await n.configure({ ...options, level: "关闭", quietHours: morning });
+  const saturday = Date.parse("2026-12-19T08:30:00+08:00");
+  f.at(saturday - 1);
+  f.group();
+  const [group] = n.groups.list();
+  const afternoon = { start: "12:00", end: "00:00", days: [6, 7] };
+  n.groups.save({ ...group, quietHours: afternoon });
+  for (const days of [[], [0], [8], [1, 2.5]]) {
+    const quietHours = { ...morning, days };
+    await assert.rejects(n.configure({ ...options, quietHours }), /星期/);
+    assert.throws(() => n.groups.save({ ...group, quietHours }), /星期/);
+  }
+  f.record(1);
+  f.at(saturday);
+  await n.work();
+  const monday = Date.parse("2026-12-21T00:00:00+08:00");
+  assert.equal(n.view().logs[0].quietUntil, monday);
+  f.at(monday - 1);
+  await n.work();
+  assert.equal(n.view().logs[0].tries, 0);
+  f.at(monday);
+  await n.work();
+  assert.equal(n.view().logs[0].state, "已受理");
+});
+test("分组和渠道的多个时段重叠或相接时，最后一段结束才补发", async (t) => {
+  const f = fixture(async () => 200);
+  t.after(() => f.db.close());
+  const n = f.notify;
+  const quietHours = [
+    { start: "10:00", end: "11:30" },
+    { start: "08:00", end: "09:00" },
+  ];
+  await n.configure({ ...options, level: "关闭", quietHours });
+  f.group();
+  const [group] = n.groups.list();
+  const periods = [
+    { start: "11:15", end: "12:30" },
+    { start: "08:45", end: "10:00" },
+  ];
+  n.groups.save({ ...group, quietHours: periods });
+  assert.deepEqual(n.groups.list()[0].quietHours, periods);
+  const invalid = [...periods, { start: "14:00", end: "14:00" }];
+  assert.throws(() => n.groups.save({ ...group, quietHours: invalid }), /免打扰/);
+  await assert.rejects(n.configure({ level: "关闭", quietHours: invalid }), /免打扰/);
+  f.record(1);
+  f.at(cutoff);
+  await n.work();
+  const end = cutoff + 4 * 3600000;
+  assert.equal(n.view().logs[0].quietUntil, end);
+  f.at(end - 1);
+  await n.work();
+  assert.equal(n.view().logs[0].tries, 0);
+  f.at(end);
+  await n.work();
+  assert.equal(n.view().logs[0].state, "已受理");
+});
+test("简报按时生成，各组和渠道独立排队，修改免打扰不取消任务", async (t) => {
+  const sent: string[] = [];
+  const f = fixture(async (_, __, body) => {
+    sent.push(JSON.parse(body).groupName);
+    return 200;
+  });
+  t.after(() => f.db.close());
+  const n = f.notify;
+  await n.configure({ ...options, level: "关闭" });
+  f.group();
+  const [first] = n.groups.list();
+  const quietHours = { start: "08:30", end: "09:00" };
+  n.groups.save({ ...first, quietHours });
+  n.groups.save({ ...first, id: 0, name: "另一个组" });
+  f.record(1);
+  f.at(cutoff);
+  await n.work();
+  assert.equal(n.groups.history(first.id)[0].stop, cutoff);
+  assert.deepEqual(sent, ["另一个组"]);
+  const held = () => n.view().logs.find((l) => l.title === first.name)!;
+  assert.equal(held().quietUntil, cutoff + 30 * 60000);
+  await n.configure({
+    level: "关闭",
+    quietHours: { start: "09:00", end: "10:00" },
+  });
+  assert.equal(held().quietUntil, cutoff + 90 * 60000);
+  n.groups.save({ ...first, quietHours: { start: "10:00", end: "09:00" } });
+  assert.equal(held().quietUntil, -1);
+  await n.work();
+  assert.equal(held().tries, 0);
+  n.groups.save({ ...first, quietHours: null });
+  await n.work();
+  assert.deepEqual(sent, ["另一个组", first.name]);
+});
+test("重试进入免打扰时保留原到期时间，关闭后继续投递，拒绝无效时段", async (t) => {
+  let attempts = 0;
+  const f = fixture(async () => (++attempts === 1 ? 503 : 200));
+  t.after(() => f.db.close());
+  const n = f.notify;
+  await n.configure({ ...options, quietHours: { start: "08:30", end: "12:00" } });
+  f.group();
+  for (const start of ["24:00", "12:00", "1:23"]) {
+    const quietHours = { start, end: "12:00" };
+    await assert.rejects(n.configure({ ...options, quietHours }), /免打扰/);
+    assert.throws(() => n.groups.save({ ...n.groups.list()[0], quietHours }), /免打扰/);
+  }
+  f.record(1);
+  await n.work();
+  f.at(cutoff + 60000);
+  await n.work();
+  const retry = n.view().logs.find((l) => l.kind === "提醒")!;
+  assert.equal(retry.state, "等待重试");
+  assert.equal(retry.due, cutoff - 1 + 60000);
+  assert.equal(retry.tries, 1);
+  await n.configure({ level: "重要", quietHours: null });
+  await n.work();
+  assert.equal(n.view().logs.find((l) => l.id === retry.id)?.tries, 2);
+});
 test("升级停止默认简报，不补发旧任务，保留历史及即时提醒", async (t) => {
   const sent: string[] = [];
   const f = fixture(async (_, __, body) => {
@@ -394,7 +620,7 @@ test("钉钉签名、业务拒收、重试及切换通用渠道", async () => {
     calls[0].target.searchParams.get("sign"),
     "rtDCeGL9/r/GKD2T4abY/r0+YusC5dlqYHvvd86zsQ8=",
   );
-  assert.match(JSON.parse(calls[0].body).text.content, /科技观察.*测试通知/);
+  assert.match(JSON.parse(calls[0].body).text.content, /科技观察 · AI信源监测平台 · 测试通知/);
   f.at(cutoff);
   n.retry(l.id, false);
   await n.work();
@@ -556,7 +782,7 @@ test("钉钉长简报按字节限制保留完整条目", () => {
     "关注",
   );
   assert.ok(Buffer.byteLength(body.text.content) < 4000);
-  assert.match(body.text.content, /另有/);
+  assert.match(body.text.content, /另有.*请在 AI信源监测平台 查看/);
 });
 test("真实入库分析排除首次订阅，同一版本重复分析不重复提醒", async () => {
   const store = openStore(":memory:", undefined, async () => result);

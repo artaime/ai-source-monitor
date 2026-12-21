@@ -14,7 +14,7 @@ const url = "https://go.dev/blog/";
 const feed = await collect(url, checkRule("list", ".blogtitle a"));
 const dir = mkdtempSync(join(tmpdir(), "radar-repair-"));
 const path = join(dir, "test.sqlite");
-try {
+async function seed() {
   const db = openStore(path);
   try {
     db.save(
@@ -29,6 +29,8 @@ try {
   } finally {
     db.close();
   }
+}
+try {
   const server = spawn(process.execPath, ["server.ts"], {
     env: { ...process.env, PORT: "4619", RADAR_DB: path },
     windowsHide: true,
@@ -46,6 +48,14 @@ try {
     try {
       const page = await browser.newPage();
       page.setDefaultTimeout(10000);
+      const register = await page.request.post("http://127.0.0.1:4619/auth/register", {
+        data: {
+          username: "repair-test",
+          password: "test-only-repair",
+        },
+      });
+      assert.ok(register.ok());
+      await seed();
       await page.goto("http://127.0.0.1:4619");
       const click = (name: string) =>
         page.getByRole("button", { name }).first().click();

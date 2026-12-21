@@ -58,7 +58,7 @@ export async function download(address: string, depth = 0): Promise<string> {
           family,
           lookup: (_, __, cb) => cb(null, ip, family),
           headers: {
-            "User-Agent": "TechRadar/0.1",
+            "User-Agent": "AISourceMonitor/0.1",
             "Accept-Encoding": "gzip, br, deflate",
           },
           signal: AbortSignal.timeout(15000),

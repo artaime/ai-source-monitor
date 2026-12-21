@@ -1,10 +1,18 @@
 import { useEffect, useImperativeHandle, useState, type Ref } from "react";
+import { apiFetch } from "./Account.tsx";
 import { SourceField, type SourceOption } from "./SourcePicker.tsx";
-import { BriefingEditor, newBriefing } from "./BriefingEditor.tsx";
+import {
+  BriefingEditor,
+  newBriefing,
+  QuietHoursField,
+  quietLabel,
+} from "./BriefingEditor.tsx";
 import type { Briefing } from "./briefings.ts";
 import type { ViewRequest } from "./workspaceTools.ts";
 import {
   Plus,
+  Settings2,
+  Moon,
   Send,
   Radio,
   ShieldCheck,
@@ -271,15 +279,18 @@ function AddCondition({
   );
 }
 type Rule = Data["channels"][number]["alerts"][number];
+type OpenSource = (id: number, action: "view" | "edit") => void;
 function AlertCondition({
   rule,
-  name,
+  source,
+  openSource,
   request,
   busy,
   save,
 }: {
   rule: Rule;
-  name: string;
+  source?: SourceOption;
+  openSource: OpenSource;
   request?: ViewRequest;
   busy: boolean;
   save: (
@@ -288,6 +299,7 @@ function AlertCondition({
     levels: string[],
   ) => Promise<boolean>;
 }) {
+  const name = source?.name ?? "#" + rule.source;
   const [draft, edit] = useState<{
     ruleId: number;
     condition: string;
@@ -310,7 +322,26 @@ function AlertCondition({
   return (
     <div className="hookStatus customAlert">
       <div className="conditionHead">
-        <b>AI 自定义通知 · {name}</b>
+        {source ? (
+          <button
+            className="sourceLink"
+            title="查看该来源的全部消息"
+            onClick={() => openSource(rule.source, "view")}
+          >
+            AI 自定义通知 · {name}
+          </button>
+        ) : (
+          <b>AI 自定义通知 · {name}</b>
+        )}
+        {source && (
+          <button
+            disabled={busy}
+            onClick={() => openSource(rule.source, "edit")}
+          >
+            <Settings2 />
+            管理消息源
+          </button>
+        )}
         {draft ? (
           <button disabled={busy} onClick={() => edit(undefined)}>
             取消编辑
@@ -394,6 +425,7 @@ function AlertCondition({
 
 export function Notifications({
   ref,
+  openSource,
   onChange,
   request,
   post,
@@ -401,6 +433,7 @@ export function Notifications({
   revision,
 }: {
   ref?: Ref<{ tab: string; filter: number; editing: number | null }>;
+  openSource: OpenSource;
   request?: ViewRequest;
   onChange: () => void;
   post: <T = Data>(action: string, body: object) => Promise<T>;
@@ -430,7 +463,7 @@ export function Notifications({
   useEffect(() => {
     if (!activeId || tab !== "每日简报") return;
     let live = true;
-    fetch("/api/briefings?groupId=" + activeId)
+    apiFetch("/api/briefings?groupId=" + activeId)
       .then((r) => {
         if (!r.ok) throw Error();
         return r.json();
@@ -480,7 +513,7 @@ export function Notifications({
     let live = true;
     async function load() {
       try {
-        const response = await fetch("/api/notifications");
+        const response = await apiFetch("/api/notifications");
         if (!response.ok) throw Error();
         const d = await response.json();
         if (live) set(d);
@@ -591,6 +624,7 @@ export function Notifications({
         editing === null &&
         (draft ? (
           <BriefingEditor
+            key={draft.id}
             draft={draft}
             change={change}
             busy={busy}
@@ -652,6 +686,12 @@ export function Notifications({
                   </button>
                 </div>
                 <dl>
+                  {group.quietHours && (
+                    <>
+                      <dt>免打扰</dt>
+                      <dd>{quietLabel(group.quietHours)}</dd>
+                    </>
+                  )}
                   <dt>消息源</dt>
                   <dd>
                     {sources
@@ -665,7 +705,11 @@ export function Notifications({
                   <dd>
                     {data.channels
                       .filter((c) => group.channels.includes(c.id))
-                      .map((c) => c.name)
+                      .map((c) =>
+                        c.quietHours
+                          ? c.name + "（免打扰 " + quietLabel(c.quietHours) + "）"
+                          : c.name,
+                      )
                       .join("、") || "请重新选择渠道"}
                   </dd>
                 </dl>
@@ -797,6 +841,15 @@ export function Notifications({
                           : "关闭"}
                     </b>
                   </div>
+                  {c.quietHours && (
+                    <div className="quietRule">
+                      <Moon />
+                      <span>免打扰</span>
+                      <b className="quietSummary">
+                        {quietLabel(c.quietHours, "\n")}
+                      </b>
+                    </div>
+                  )}
                 </div>
                 {c.ding && (
                   <AddCondition
@@ -823,10 +876,8 @@ export function Notifications({
                   <AlertCondition
                     key={rule.source}
                     rule={rule}
-                    name={
-                      sources.find((s) => s.id === rule.source)?.name ??
-                      "#" + rule.source
-                    }
+                    source={sources.find((s) => s.id === rule.source)}
+                    openSource={openSource}
                     request={
                       request?.page === "编辑通知条件" &&
                       request.channelId === c.id &&
@@ -953,6 +1004,7 @@ export function Notifications({
                 unsigned: f.has("unsigned"),
                 keyword: f.get("keyword"),
                 level: f.get("level"),
+                quietHours: JSON.parse(String(f.get("quietHours"))),
               });
             }}
           >
@@ -1007,6 +1059,7 @@ export function Notifications({
                 <option>关闭</option>
               </select>
             </label>
+            <QuietHoursField initial={selected?.quietHours} />
             <button className="primary" disabled={busy}>
               保存通知设置
             </button>
@@ -1060,7 +1113,11 @@ export function Notifications({
               <span>
                 {l.state} {l.status ? "HTTP " + l.status : ""}{" "}
                 {!!l.dingCode && "钉钉错误码 " + l.dingCode}
-                {l.state === "等待重试" && stamp(l.due)}
+                {l.quietUntil === -1
+                  ? " · 免打扰覆盖整周，请调整渠道或简报时段"
+                  : l.quietUntil
+                    ? " · 免打扰至 " + stamp(l.quietUntil)
+                    : l.state === "等待重试" && stamp(l.due)}
               </span>
               {["失败", "等待重试", "结果未知"].includes(l.state) && (
                 <button

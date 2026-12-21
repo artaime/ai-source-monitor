@@ -76,7 +76,7 @@ async function main() {
     if (!input) return;
     const next = updateEnv(text,key,input==="/clear"?"":input);
     if (next === text) return;
-    if (key==="PORT" && !service("status").includes("Tech Radar is stopped"))
+    if (key==="PORT" && !service("status").includes("AI信源监测平台未运行"))
       throw Error("请先关闭服务，再修改端口并重新启动");
     if ((await rl.question("保存 "+key+" 到 .env？[y/N] ")).toLowerCase()!=="y") return;
     if (readEnv()!==text) throw Error(".env 已被其他程序修改，请重新选择");
@@ -88,7 +88,7 @@ async function main() {
   }
   try {
     while(true){
-      console.log("\n  Tech Radar   服务管理\n\n  1  启动服务     2  关闭服务\n  3  重启服务     4  查看状态\n  5  环境变量     0  退出\n");
+      console.log("\n  AI信源监测平台   服务管理\n\n  1  启动服务     2  关闭服务\n  3  重启服务     4  查看状态\n  5  环境变量     0  退出\n");
       const choice = (await rl.question("请选择 > ")).trim();
       if (choice==="0") break;
       try {

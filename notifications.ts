@@ -4,13 +4,20 @@ import { randomUUID } from "node:crypto";
 import { publicEndpoint } from "./feed.ts";
 import type { Verdict } from "./analysis.ts";
 import { isDingTalk, sign, dingMessage } from "./dingtalk.ts";
-import { briefings } from "./briefings.ts";
+import {
+  briefings,
+  quietPeriods,
+  validateQuietHours,
+  type QuietHours,
+  type QuietPeriod,
+} from "./briefings.ts";
 import { alertRules } from "./alerts.ts";
 
 type Options = {
   channelId?: number;
   name?: string;
   level: string;
+  quietHours?: QuietHours | null;
   url?: string;
   clear?: boolean;
   secret?: string;
@@ -22,6 +29,28 @@ function cutoff(now: number, time: string) {
   const [h, m] = time.split(":").map(Number);
   const offset = ((h - 8) * 60 + m) * 60000;
   return Math.floor((now - offset) / day) * day + offset;
+}
+function readHours(value: unknown): QuietHours | null {
+  return value ? JSON.parse(String(value)) : null;
+}
+function quietUntil(at: number, periods: QuietPeriod[]) {
+  let next = at;
+  // 跨夜按北京时间的开始日判断，连续覆盖整周才表示没有可投递时间。
+  for (;;) {
+    const before = next;
+    for (const hours of periods) {
+      const start = cutoff(next, hours.start);
+      const end = cutoff(next, hours.end);
+      if (start <= end) continue;
+      if (hours.days) {
+        const weekday = new Date(start + 8 * 3600000).getUTCDay() || 7;
+        if (!hours.days.includes(weekday)) continue;
+      }
+      next = end + day;
+    }
+    if (next === before) return next === at ? null : next;
+    if (next >= at + 7 * day) return -1;
+  }
 }
 async function webhook(url: URL, key: string, body: string) {
   const { address, family } = await publicEndpoint(url);
@@ -76,6 +105,12 @@ export function notifications(
   now = Date.now,
 ) {
   db.function("notification_time", () => now());
+  db.function("quiet_until", (due, channel, group) =>
+    quietUntil(Math.max(now(), Number(due)), [
+      ...quietPeriods(readHours(channel)),
+      ...quietPeriods(readHours(group)),
+    ]),
+  );
   db.exec(`CREATE TABLE IF NOT EXISTS delivery_settings(id INTEGER PRIMARY KEY,url TEXT,time TEXT,level TEXT,daily INTEGER,cursor INTEGER,since INTEGER);
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,key TEXT,version INTEGER,ready INTEGER,title TEXT,address TEXT,result TEXT,indexedOnly INTEGER DEFAULT 0,UNIQUE(key,version));
  CREATE INDEX IF NOT EXISTS events_ready ON events(ready);
@@ -177,6 +212,20 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
       "ALTER TABLE alert_rules ADD COLUMN levels TEXT NOT NULL DEFAULT '[]'",
     );
   const groups = briefings(db, now);
+  if (
+    !db
+      .prepare("PRAGMA table_info(delivery_settings)")
+      .all()
+      .some((c) => c.name === "quietHours")
+  )
+    db.exec("ALTER TABLE delivery_settings ADD COLUMN quietHours TEXT");
+  // 保留原到期时间和队列顺序，投递和记录页都按最新设置判断。
+  const deliveryRows = `SELECT d.*,c.name,b.name AS briefingName,
+    CASE WHEN d.kind<>'测试' AND d.state IN ('待发送','等待重试')
+    THEN quiet_until(d.due,c.quietHours,json_extract(g.config,'$.quietHours')) END AS quietUntil
+    FROM deliveries d JOIN delivery_settings c ON c.id=d.channelId
+    LEFT JOIN briefing_reports b ON d.kind='分组简报' AND d.ref=b.id
+    LEFT JOIN briefing_groups g ON g.id=b.groupId`;
   function activeIds() {
     return db
       .prepare("SELECT id FROM delivery_settings WHERE url<>'' ORDER BY id")
@@ -195,6 +244,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
       secret: string;
       keyword: string;
       level: string;
+      quietHours: string | null;
     };
   }
   function enqueue(kind: string, ref: number, channelId: number) {
@@ -214,7 +264,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
   }
   function payload(kind: string, ref: number, channelId: number) {
     if (kind === "分组简报") return groups.payload(ref, channelId);
-    if (kind === "测试") return { kind, message: "Tech Radar 测试通知" };
+    if (kind === "测试") return { kind, message: "AI信源监测平台 测试通知" };
     if (kind === "条件提醒") {
       const match = db
         .prepare(
@@ -264,7 +314,8 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
       for (let n = 0; n < 30; n++) {
         const row = db
           .prepare(
-            "SELECT * FROM deliveries WHERE channelId=? AND state IN ('待发送','等待重试') AND due<=? ORDER BY due,id LIMIT 1",
+            `SELECT * FROM (${deliveryRows}) WHERE channelId=? AND state IN ('待发送','等待重试')
+             AND due<=? AND quietUntil IS NULL ORDER BY due,id LIMIT 1`,
           )
           .get(channelId, now());
         if (!row) break;
@@ -362,6 +413,11 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         : settings(o.channelId),
       url = o.clear ? "" : next || old.url;
     const changed = url !== old.url;
+    const quietHours = o.clear
+      ? null
+      : o.quietHours === undefined && !creating
+        ? old.quietHours
+        : (JSON.stringify(validateQuietHours(o.quietHours)) ?? null);
     const ding = !!url && isDingTalk(new URL(url));
     if (creating && !ding) throw Error("请填写钉钉机器人 Webhook 地址");
     if (o.channelId !== undefined && !creating && !old.url)
@@ -436,7 +492,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         ).run(id, +changed);
       }
       db.prepare(
-        "UPDATE delivery_settings SET url=?,level=?,secret=?,keyword=?,testId=CASE WHEN ? THEN NULL ELSE testId END,name=? WHERE id=?",
+        "UPDATE delivery_settings SET url=?,level=?,secret=?,keyword=?,testId=CASE WHEN ? THEN NULL ELSE testId END,name=?,quietHours=? WHERE id=?",
       ).run(
         url,
         o.level,
@@ -444,6 +500,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         keyword,
         +(changed || secret !== old.secret || keyword !== old.keyword),
         name,
+        quietHours,
         id,
       );
       db.exec("RELEASE configure_channel");
@@ -483,7 +540,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
       throw Error("无法重试，请检查投递状态并确认重复风险");
   }
   function summary(id: number) {
-    const { url, level, secret, keyword, name } = settings(id);
+    const { url, level, secret, keyword, name, quietHours } = settings(id);
     return {
       ding: !!url && isDingTalk(new URL(url)),
       signed: !!secret,
@@ -493,6 +550,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
       lastTest: lastTest(id),
       keyword,
       channel: url ? new URL(url).origin : "",
+      quietHours: readHours(quietHours),
       level,
     };
   }
@@ -503,10 +561,9 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
       channels: activeIds().map(summary),
       logs: db
         .prepare(
-          `SELECT d.channelId,c.name,d.id,d.kind,d.ref,d.state,d.updated,d.status,d.dingCode,d.tries,d.due,coalesce(e.title,j.title,b.name) title,e.discovered,e.published,e.ready
-           FROM deliveries d JOIN delivery_settings c ON c.id=d.channelId LEFT JOIN events e ON d.kind='提醒' AND d.ref=e.id
+          `SELECT d.channelId,d.name,d.id,d.kind,d.ref,d.state,d.updated,d.status,d.dingCode,d.tries,d.due,d.quietUntil,coalesce(e.title,j.title,d.briefingName) title,e.discovered,e.published,e.ready
+           FROM (${deliveryRows}) d LEFT JOIN events e ON d.kind='提醒' AND d.ref=e.id
            LEFT JOIN alert_jobs j ON d.kind='条件提醒' AND d.ref=j.id
-           LEFT JOIN briefing_reports b ON d.kind='分组简报' AND d.ref=b.id
            ORDER BY d.updated DESC,d.id DESC LIMIT 100`,
         )
         .all() as unknown as {
@@ -525,6 +582,7 @@ CREATE TRIGGER IF NOT EXISTS remember_test AFTER INSERT ON deliveries WHEN NEW.k
         dingCode: number | null;
         tries: number;
         due: number;
+        quietUntil: number | null;
       }[],
     };
   }

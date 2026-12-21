@@ -1,14 +1,13 @@
 import Fastify from "fastify";
 import files from "@fastify/static";
 import { collect, checkRule } from "./feed.ts";
-import { openStore } from "./store.ts";
+import { accounts } from "./accounts.ts";
 import { repairable } from "./repair.ts";
 import { configured, assistant, discoverModels } from "./agent.ts";
 import type { ViewRequest } from "./workspaceTools.ts";
 
 const app = Fastify({ bodyLimit: 32000 });
 const port = Number(process.env.PORT || 4617);
-const db = openStore(process.env.RADAR_DB || "radar.sqlite");
 app.addHook("onRequest", async (req, res) => {
   const host = req.headers.host;
   if (
@@ -19,10 +18,11 @@ app.addHook("onRequest", async (req, res) => {
   )
     return res.code(403).send();
 });
+const spaces = accounts(app, process.env.RADAR_DB || "radar.sqlite", port);
 app.register(files, { root: import.meta.dirname + "/dist" });
 app.get<{ Querystring: Record<string, string> }>(
   "/api/data",
-  ({ query: q }, res) => {
+  ({ query: q, store: db }, res) => {
     const source = Number(q.source ?? 0),
       article = Number(q.article ?? 0),
       limit = Number(q.limit ?? 500);
@@ -63,10 +63,10 @@ app.get<{ Querystring: Record<string, string> }>(
   },
 );
 const running = new Map<string, ReturnType<typeof assistant>>();
-app.get("/api/sessions", () => db.manage.sessions());
-app.get("/api/notifications", () => db.notify.view());
+app.get("/api/sessions", (req) => req.store.manage.sessions());
+app.get("/api/notifications", (req) => req.store.notify.view());
 app.get<{ Querystring: { groupId: string } }>("/api/briefings", (req) =>
-  db.notify.groups.history(Number(req.query.groupId)),
+  req.store.notify.groups.history(Number(req.query.groupId)),
 );
 let supportsTools: boolean | null | undefined;
 type Input = {
@@ -108,6 +108,7 @@ type Input = {
 app.post<{ Body: Input; Params: { action: string } }>(
   "/api/:action",
   async (req, res) => {
+    const db = req.store;
     const { url, id, minutes, value, text } = req.body;
     const category = String(req.body.category ?? "")
       .trim()
@@ -116,6 +117,7 @@ app.post<{ Body: Input; Params: { action: string } }>(
     const session = req.body.session ?? "page";
     if (typeof session !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(session))
       return res.code(400).send({ message: "会话无效" });
+    const runningKey = req.accountId + ":" + session;
     try {
       if (action === "channelField") {
         res.header("Cache-Control", "no-store");
@@ -203,7 +205,7 @@ app.post<{ Body: Input; Params: { action: string } }>(
           : { ok: true, actions: db.manage.history(session).actions };
       }
       if (action === "steer") {
-        const agent = running.get(session);
+        const agent = running.get(runningKey);
         if (!agent || !text?.trim()) throw Error("会话不在执行中");
         agent.steer({ role: "user", content: text, timestamp: Date.now() });
         db.manage.append(session, text);
@@ -346,7 +348,7 @@ app.post<{ Body: Input; Params: { action: string } }>(
         return res
           .code(400)
           .send({ message: "当前模型不支持工具调用，请更换模型" });
-      if (running.has(session))
+      if (running.has(runningKey))
         return res.code(409).send({ message: "会话正在执行" });
       const history = db.manage.history(session);
       const tasks = db.tasks.history(session);
@@ -425,7 +427,7 @@ app.post<{ Body: Input; Params: { action: string } }>(
           })),
         }),
       });
-      running.set(session, agent);
+      running.set(runningKey, agent);
       const turn = db.manage.begin(session, text);
       let answer = "",
         status = "完成";
@@ -507,7 +509,7 @@ app.post<{ Body: Input; Params: { action: string } }>(
         status = "失败";
         send({ delta: "模型调用失败" });
       } finally {
-        running.delete(session);
+        running.delete(runningKey);
         db.manage.finish(turn, answer, status);
         clearTimeout(timer);
         res.raw.end();
@@ -518,31 +520,27 @@ app.post<{ Body: Input; Params: { action: string } }>(
   },
 );
 function tick() {
-  for (const s of db.sources())
-    if (!s.paused && s.next <= Date.now()) void db.check(s);
+  for (const db of spaces.values()) {
+    for (const s of db.sources())
+      if (!s.paused && s.next <= Date.now()) void db.check(s);
+  }
 }
 await app.listen({ port, host: "127.0.0.1" });
-console.log("Tech Radar http://127.0.0.1:" + port);
+console.log("AI信源监测平台 http://127.0.0.1:" + port);
 tick();
 setInterval(tick, 30000);
 function deliver() {
-  void db.notify
-    .work()
-    .catch(() => console.warn("通知任务未完成，请检查投递记录"));
+  for (const db of spaces.values())
+    void db.notify.work().catch(() => console.warn("通知任务未完成，请检查投递记录"));
 }
 deliver();
 setInterval(deliver, 5000);
-if (configured) {
-  setInterval(
-    () =>
-      void db.alerts.work().catch(() => console.warn("自定义通知判断未完成")),
-    5000,
-  );
-  setInterval(
-    () =>
+if (configured)
+  setInterval(() => {
+    for (const db of spaces.values()) {
+      void db.alerts.work().catch(() => console.warn("自定义通知判断未完成"));
       void db.rank
         .work()
-        .catch(() => console.warn("自动分析未完成，请查看情报状态")),
-    5000,
-  );
-}
+        .catch(() => console.warn("自动分析未完成，请查看情报状态"));
+    }
+  }, 5000);

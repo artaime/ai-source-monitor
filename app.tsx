@@ -5,6 +5,7 @@ import type { ViewRequest } from "./workspaceTools.ts";
 import type { TaskCard } from "./assistantTasks.ts";
 import { memo } from "react";
 import { GradePicker } from "./GradePicker.tsx";
+import { CommandTemplates } from "./CommandTemplates.tsx";
 import type {
   Ticket,
   Operation,
@@ -14,6 +15,7 @@ import type {
 import { SourceEditor, EditSummary } from "./SourceEditor.tsx";
 import { Notifications } from "./NotificationsPanel.tsx";
 import { Subscriptions } from "./Subscriptions.tsx";
+import { AccountBar, AccountGate, apiFetch, storageKey } from "./Account.tsx";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -52,7 +54,7 @@ const date = (t: number) =>
     minute: "2-digit",
   });
 async function post(action: string, body: object) {
-  const response = await fetch("/api/" + action, {
+  const response = await apiFetch("/api/" + action, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -79,7 +81,7 @@ function alertAction(rule: NonNullable<Ticket["alert"]>) {
 }
 const disclosure =
   "将标题、公开正文或摘要、历史片段和关注偏好发给 ZLHub，消耗模型额度。";
-function App() {
+function App({ username }: { username: string }) {
   const [
     {
       sources: all,
@@ -105,6 +107,30 @@ function App() {
     id: number;
     expected: SourceEdit;
   }>();
+  function openSource(id: number, action: "view" | "edit") {
+    if (action === "view") {
+      navigate("情报中心", id);
+      window.scrollTo(0, 0);
+      return;
+    }
+    const source = sources.find((s) => s.id === id);
+    if (!source) return;
+    const { name, url, mode, selector, minutes, paused, category } = source;
+    warn("");
+    setEditingSource({
+      id,
+      expected: {
+        name,
+        url,
+        mode,
+        selector,
+        minutes,
+        paused: !!paused,
+        category,
+        ...(settings.prefs["source:" + id] ?? emptyPref),
+      },
+    });
+  }
   const [archived, setArchived] = useState(false),
     [ticket, confirmTicket] = useState<Ticket>(),
     [phrase, setPhrase] = useState(""),
@@ -217,7 +243,7 @@ function App() {
     const current = request.current;
     const version = ++current.version;
     try {
-      const r = await fetch(
+      const r = await apiFetch(
         "/api/data?" + current.scope + "&limit=" + current.limit,
       );
       if (!r.ok) throw Error();
@@ -397,7 +423,7 @@ function App() {
       <aside className="sidebar">
         <strong>
           <Radar size={30} />
-          Tech Radar
+          AI信源监测平台
         </strong>
         {(
           [
@@ -433,6 +459,7 @@ function App() {
           open={(id) => navigate("情报中心", id)}
           move={(id, category) => run("group", { id, category })}
         />
+        <AccountBar username={username} />
       </aside>
       <main>
         <header>
@@ -457,9 +484,15 @@ function App() {
             添加来源
           </button>
         </header>
+        <datalist id="groups">
+          {groups.map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
         {page === "简报与通知" ? (
           <Notifications
             ref={notice}
+            openSource={openSource}
             onChange={() => refresh((v) => v + 1)}
             request={noticeRequest}
             post={post}
@@ -484,11 +517,6 @@ function App() {
             )}
 
             {page === "消息源" && groupPicker}
-            <datalist id="groups">
-              {groups.map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
             {error && url === null && <p role="alert">{error}</p>}
             {page === "消息源" && (
               <>
@@ -543,10 +571,7 @@ function App() {
                       <button
                         className="sourceLink"
                         title="查看该来源的全部消息"
-                        onClick={() => {
-                          navigate("情报中心", s.id);
-                          window.scrollTo(0, 0);
-                        }}
+                        onClick={() => openSource(s.id, "view")}
                       >
                         {s.name}
                       </button>
@@ -580,35 +605,7 @@ function App() {
                     <footer>
                       {!archived && (
                         <>
-                          <button
-                            onClick={() => {
-                              const {
-                                id,
-                                name,
-                                url,
-                                mode,
-                                selector,
-                                minutes,
-                                paused,
-                                category,
-                              } = s;
-                              warn("");
-                              setEditingSource({
-                                id,
-                                expected: {
-                                  name,
-                                  url,
-                                  mode,
-                                  selector,
-                                  minutes,
-                                  paused: !!paused,
-                                  category,
-                                  ...(settings.prefs["source:" + id] ??
-                                    emptyPref),
-                                },
-                              });
-                            }}
-                          >
+                          <button onClick={() => openSource(s.id, "edit")}>
                             编辑消息源
                           </button>
                           <button
@@ -1488,7 +1485,7 @@ function Assist({
   edit: (s: string) => void;
 }) {
   const [width, setWidth] = useState(
-    () => Number(localStorage.getItem("radar-assistant-width")) || 380,
+    () => Number(localStorage.getItem(storageKey("radar-assistant-width"))) || 380,
   );
   function resize(value: number) {
     const next = Math.max(
@@ -1496,10 +1493,10 @@ function Assist({
       Math.min(Math.round(value), window.innerWidth - 600),
     );
     setWidth(next);
-    localStorage.setItem("radar-assistant-width", String(next));
+    localStorage.setItem(storageKey("radar-assistant-width"), String(next));
   }
   const [session, switchTo] = useState<string>(
-    () => localStorage.getItem("radar-session") || crypto.randomUUID(),
+    () => localStorage.getItem(storageKey("radar-session")) || crypto.randomUUID(),
   );
   const [sessions, setSessions] = useState<
     { session: string; title: string }[]
@@ -1526,9 +1523,9 @@ function Assist({
   const composer = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     let current = true;
-    localStorage.setItem("radar-session", session);
+    localStorage.setItem(storageKey("radar-session"), session);
     Promise.all([
-      fetch("/api/sessions").then((r) => r.json()),
+      apiFetch("/api/sessions").then((r) => r.json()),
       post("history", { session }),
     ])
       .then(([list, data]) => {
@@ -1688,7 +1685,7 @@ function Assist({
     suggest("");
     try {
       type(undefined);
-      const r = await fetch("/api/ask", {
+      const r = await apiFetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: q, session, ...context() }),
@@ -1750,7 +1747,7 @@ function Assist({
                 ? "从刚才的消息里选出最值得关注的一条，说明理由并附原文链接。"
                 : last
                   ? "把刚才的结论整理成三条行动建议。"
-                  : "帮我总结最近值得关注的科技动态。";
+                  : "帮我总结最近值得关注的动态。";
   const q = draft ?? (job || submitted ? "" : hint);
   useEffect(() => {
     if (draft === undefined && q && composer.current === document.activeElement)
@@ -1883,7 +1880,8 @@ function Assist({
       />
       <div className="chatBar">
         <Sparkles />
-        <b>雷达助手</b>
+        <b>信源助手</b>
+        <CommandTemplates />
         <button
           title="新建会话"
           aria-label="新建会话"
@@ -2208,7 +2206,7 @@ function Assist({
                 <textarea
                   ref={composer}
                   rows={2}
-                  aria-label="给雷达助手发消息"
+                  aria-label="给信源助手发消息"
                   value={q}
                   onFocus={(e) => {
                     if (draft === undefined) e.target.select();
@@ -2275,7 +2273,9 @@ function Assist({
     </aside>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <AccountGate>{(user) => <App username={user.username} />}</AccountGate>,
+);
 
 function PlanSteps({ task }: { task: TaskCard }) {
   const pending = task.status === "待确认";

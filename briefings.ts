@@ -1,10 +1,43 @@
 import type { DatabaseSync } from "node:sqlite";
 
 export const grades = ["重要", "精选", "普通", "未分级"];
+export type QuietPeriod = { start: string; end: string; days?: number[] };
+export type QuietHours = QuietPeriod | QuietPeriod[];
+export function quietPeriods(hours?: QuietHours | null): QuietPeriod[] {
+  return hours == null ? [] : Array.isArray(hours) ? hours : [hours];
+}
+function validTime(time: string) {
+  return typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+}
+export function validateQuietHours(hours?: QuietHours | null) {
+  const periods = quietPeriods(hours).map((period) => {
+    if (
+      !validTime(period?.start) ||
+      !validTime(period?.end) ||
+      period.start === period.end
+    )
+      throw Error("请设置有效且不同的免打扰开始和结束时间");
+    const { start, end, days } = period;
+    if (days === undefined) return { start, end };
+    if (
+      !Array.isArray(days) ||
+      !days.length ||
+      days.some((d) => !Number.isInteger(d) || d < 1 || d > 7)
+    )
+      throw Error("请为每个免打扰时段选择有效的星期");
+    const selected = [...new Set(days)].sort((a, b) => a - b);
+    return selected.length === 7
+      ? { start, end }
+      : { start, end, days: selected };
+  });
+  // 单个时段沿用已有配置格式。
+  return periods.length > 1 ? periods : periods.at(0);
+}
 export type Briefing = {
   id: number;
   name: string;
   time: string;
+  quietHours?: QuietHours | null;
   sources: number[];
   levels: string[];
   channels: number[];
@@ -58,11 +91,7 @@ export function briefings(db: DatabaseSync, now: () => number) {
       list().some((x) => x.id !== g.id && x.name === name)
     )
       throw Error("请填写不重复的分组名称，最多 40 字");
-    if (
-      typeof g.time !== "string" ||
-      !/^([01]\d|2[0-3]):[0-5]\d$/.test(g.time) ||
-      typeof g.enabled !== "boolean"
-    )
+    if (!validTime(g.time) || typeof g.enabled !== "boolean")
       throw Error("请检查简报时间和开关");
     if (
       !Array.isArray(g.levels) ||
@@ -83,6 +112,7 @@ export function briefings(db: DatabaseSync, now: () => number) {
       id: g.id,
       name,
       time: g.time,
+      quietHours: validateQuietHours(g.quietHours),
       enabled: g.enabled,
       levels: [...new Set(g.levels)],
       sources: check(
@@ -108,12 +138,15 @@ export function briefings(db: DatabaseSync, now: () => number) {
       );
     db.exec("SAVEPOINT save_briefing");
     try {
-      const result = db
+      const changed = db
         .prepare(
-          `UPDATE briefing_groups SET config=?,cursor=CASE WHEN json_extract(config,'$.enabled')=0 THEN ? ELSE cursor END WHERE id=? AND config<>?`,
+          "SELECT 1 FROM briefing_groups WHERE id=? AND json_remove(config,'$.quietHours')<>json_remove(?,'$.quietHours')",
         )
-        .run(json, now(), id, json);
-      if (result.changes) cancel(id);
+        .get(id, json);
+      db.prepare(
+        `UPDATE briefing_groups SET config=?,cursor=CASE WHEN json_extract(config,'$.enabled')=0 THEN ? ELSE cursor END WHERE id=? AND config<>?`,
+      ).run(json, now(), id, json);
+      if (changed) cancel(id);
       db.exec("RELEASE save_briefing");
     } catch (e) {
       db.exec("ROLLBACK TO save_briefing; RELEASE save_briefing");

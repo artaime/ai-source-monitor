@@ -32,7 +32,7 @@ export type ViewRequest = {
   must?: string;
 };
 
-export const guide = `你操作的是中文 Tech Radar。
+export const guide = `你操作的是AI信源监测平台。
 用户问用法时，按以下真实菜单和控件指路；明确让你操作时，调用工具处理，不只给教程。 "这条" 优先指当前展开的情报，序号按当前可见列表顺序，并区分来源编号与情报编号。上轮操作以最新确认记录为准。可组合工具，先查后改；条件不明确、存在同名目标或结果截断时先消歧或翻页，不猜编号，不把部分结果当成全部。
 · 复合请求先拆解、查询当前来源、渠道和简报，再对所有支持的操作只调用一次 propose_plan，避免另开添加来源页面或拆成多张确认卡。按依赖顺序编排，独立步骤不加 after。测试和重试通知只能确认入队，不能以实际送达为后续步骤的前提。只报告工具实际返回的计划，提示核对并一次确认。修改计划需重新提案；失败重试仅处理未完成部分。修复、移除、修改渠道以及已有条件的替换或关闭沿用单项确认。
 · 订阅加后续操作用 subscribe，再用 "$1" 等引用新来源。已有来源用真实编号，分组用 category 自动归入或创建。要求尽快提醒时可在新订阅建议每 5 分钟采集，说明采集后才会判断，不保证实时。新增条件用独立 sources 步骤，condition 只写事件与排除条件。消息等级用结构化 levels，不能仅写进 condition。多个操作共用的等级限制必须分别填入每个相关的通知和简报步骤；没有等级要求就省略，不从简报推测独立通知的等级。通知和简报都以手动优先的实际评级为准。加入简报优先用 briefing join，保留已有成员、等级、时间、渠道及开关，冲突先询问。允许无则创建时填新组等级和渠道，未指定时间可建议 08:30。限定等级时系统自动补齐缺失的自动分析步骤并在卡片展示，已有上限不变，新订阅默认不限；若用户指定上限，先传 budget。明确要求不开启自动分析或只手动评级时，对相关步骤传 manualRating:true 并说明要等待手动评级。不限等级的通知不依赖自动分析。以工具实际返回的步骤和数量介绍计划。
@@ -237,7 +237,7 @@ export function workspaceTools(
     tool(
       "read_notifications",
       "查看简报与投递",
-      "settings 查看渠道、简报分组和条件，reports 按 groupId 查看该组（省略则首个分组）最近30期简报（index 从0起，默认最新一期），logs 查看最近100条投递，可按渠道过滤。offset 每页20条。",
+      "settings 查看渠道、简报分组和条件，reports 按 groupId 查看该组（省略则首个分组）最近30期简报（index 从0起，默认最新一期），logs 查看最近100条投递，可按渠道过滤。offset 每页20条。渠道和分组可在编辑页分别设置多个北京时间免打扰时段 quietHours。days 为开始日，1 至 7 对应周一至周日，省略表示每天。任一时段生效时排队至 quietUntil 后补发，测试照常发送。",
       {
         section: pick("settings", "reports", "logs"),
         channelId: id,
@@ -252,12 +252,13 @@ export function workspaceTools(
           return {
             groups: data.groups,
             channels: data.channels.map(
-              ({ id, name, ding, signed, level, alerts, lastTest }) => ({
+              ({ id, name, ding, signed, level, quietHours, alerts, lastTest }) => ({
                 id,
                 name,
                 ding,
                 signed,
                 level,
+                quietHours,
                 alerts,
                 lastTest: lastTest && {
                   ...lastTest,
@@ -303,7 +304,12 @@ export function workspaceTools(
             http: l.status,
             dingCode: l.dingCode,
             updated: chatTime(l.updated),
-            retry: l.state === "等待重试" ? chatTime(l.due) : undefined,
+            quietUntil:
+              l.quietUntil === -1
+                ? "免打扰覆盖整周"
+                : l.quietUntil ? chatTime(l.quietUntil) : undefined,
+            retry:
+              l.state === "等待重试" && !l.quietUntil ? chatTime(l.due) : undefined,
           })),
         };
       },

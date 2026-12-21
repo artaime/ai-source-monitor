@@ -11,12 +11,13 @@ import {
   Search,
 } from "lucide-react";
 import type { Source } from "./store.ts";
+import { storageKey } from "./Account.tsx";
 
 const key = "radar.subscriptions";
 function preferences() {
   try {
     const { order, sort, grouped, collapsed } = JSON.parse(
-      localStorage.getItem(key) ?? "{}",
+      localStorage.getItem(storageKey(key)) ?? "{}",
     );
     return {
       order: (Array.isArray(order) ? order : []) as number[],
@@ -61,7 +62,7 @@ export function Subscriptions({
     const next = { ...prefs, ...patch };
     set(next);
     try {
-      localStorage.setItem(key, JSON.stringify(next));
+      localStorage.setItem(storageKey(key), JSON.stringify(next));
     } catch {
       /* 无存储权限时保留当前页面的排序 */
     }

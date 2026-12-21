@@ -141,7 +141,11 @@ export function SourceEditor({
               <input required maxLength={250} {...field("selector")} />
             </label>
           )}
-          {reset && <p>将先试采并展示样例，确认后建立新基线。</p>}
+          {reset && (
+            <p>
+              将先试采并展示样例。确认后建立新基线，并清除该消息源在各渠道的 AI 自定义通知条件。
+            </p>
+          )}
           <div className="sourcePair">
             <label>
               分组
